@@ -64,6 +64,7 @@ class IncidentDetector:
         self.timeout = timeout or config.probe_timeout_seconds
         self.consecutive_failures = 0
         self.last_error: Optional[str] = None
+        self._last_incident_id: Optional[str] = None
 
     def probe(self) -> HealthProbeResult:
         """Execute a single health probe against the target URL."""
@@ -101,14 +102,23 @@ class IncidentDetector:
         result = self.probe()
 
         if result.healthy:
-            # Recovery / Healthy heartbeat: reset streak
+            # Recovery / Healthy heartbeat: reset streak and allow a future outage
             self.consecutive_failures = 0
             self.last_error = None
+            self._last_incident_id = None
             return None
 
         # Failure recorded
         self.consecutive_failures += 1
         self.last_error = result.error or "Unknown failure"
+
+        if self._last_incident_id is not None:
+            last = self.repo.get_incident(self._last_incident_id)
+            if last is not None and last.state == IncidentState.RESOLVED:
+                # Previous incident was resolved; start a fresh failure streak
+                # with this failed probe counting as 1.
+                self._last_incident_id = None
+                self.consecutive_failures = 1
 
         # Check if threshold reached
         if self.consecutive_failures >= self.threshold:
@@ -118,6 +128,9 @@ class IncidentDetector:
             )
             if existing:
                 # An incident is already in progress for this ongoing outage
+                return None
+            if self._last_incident_id is not None:
+                # Allow only one incident per outage until a healthy probe or RESOLVED
                 return None
 
             # Open a new incident!
@@ -173,6 +186,7 @@ class IncidentDetector:
                 )
             )
 
+            self._last_incident_id = incident.id
             return incident
 
         return None
