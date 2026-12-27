@@ -1,12 +1,11 @@
 """Shared pytest fixtures for OpsMate tests."""
 
+import atexit
+import os
 from pathlib import Path
 import socket
-from typing import Generator
+import tempfile
 import pytest
-
-from opsmate.config import Config
-from opsmate.db import IncidentRepository, init_db
 
 
 def find_free_port() -> int:
@@ -14,6 +13,21 @@ def find_free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
+
+
+# Configure isolated paths and a free port BEFORE any opsmate import,
+# because opsmate.config.config reads environment variables at import time.
+_TEST_SESSION_DIR = tempfile.TemporaryDirectory(prefix="opsmate-tests-")
+atexit.register(_TEST_SESSION_DIR.cleanup)
+_TEST_SESSION_PATH = Path(_TEST_SESSION_DIR.name)
+
+os.environ["OPSMATE_DB_PATH"] = str(_TEST_SESSION_PATH / "opsmate.db")
+os.environ["DEMO_SERVICE_PID_FILE"] = str(_TEST_SESSION_PATH / "demo_service.pid")
+os.environ["DEMO_SERVICE_FAULT_FILE"] = str(_TEST_SESSION_PATH / "demo_service_fault.flag")
+os.environ["DEMO_SERVICE_PORT"] = str(find_free_port())
+
+from opsmate.config import Config  # noqa: E402
+from opsmate.db import IncidentRepository, init_db  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
