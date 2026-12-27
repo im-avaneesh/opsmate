@@ -219,3 +219,100 @@ def test_dashboard_missing_file_returns_404(client: TestClient, tmp_path: Path):
         resp = client.get("/dashboard")
         assert resp.status_code == 404
         assert "not found" in resp.json()["detail"].lower()
+
+
+def test_startup_marks_interrupted_incidents_failed_and_leaves_proposed(
+    temp_repo: IncidentRepository,
+):
+    """On API startup (before the monitor starts), APPROVED/EXECUTING/VERIFYING
+    incidents move to FAILED with INCIDENT_INTERRUPTED, without re-running restart,
+    while ACTION_PROPOSED is left untouched.
+    """
+
+    def seed(incident_id: str, target_state: IncidentState) -> None:
+        temp_repo.create_incident(
+            Incident(
+                id=incident_id,
+                service_name="demo_service",
+                state=IncidentState.OPEN,
+                failure_count=3,
+                error_details="HTTP 503",
+            )
+        )
+        temp_repo.transition_state(
+            incident_id,
+            IncidentState.ACTION_PROPOSED,
+            proposed_action=ProposedAction(
+                action_id="restart_demo_service",
+                target="demo_service",
+                reason="Service failed",
+            ),
+        )
+        if target_state in (
+            IncidentState.APPROVED,
+            IncidentState.EXECUTING,
+            IncidentState.VERIFYING,
+        ):
+            temp_repo.transition_state(
+                incident_id,
+                IncidentState.APPROVED,
+                approved_by="human:operator",
+                approved_at="2026-10-24T12:00:00Z",
+            )
+        if target_state in (IncidentState.EXECUTING, IncidentState.VERIFYING):
+            temp_repo.transition_state(incident_id, IncidentState.EXECUTING)
+        if target_state == IncidentState.VERIFYING:
+            temp_repo.transition_state(incident_id, IncidentState.VERIFYING)
+
+    seed("inc-int-approved", IncidentState.APPROVED)
+    seed("inc-int-executing", IncidentState.EXECUTING)
+    seed("inc-int-verifying", IncidentState.VERIFYING)
+    seed("inc-int-proposed", IncidentState.ACTION_PROPOSED)
+
+    states_when_monitor_started = {}
+
+    def fake_monitor_loop(interval, stop_event):
+        for inc_id in (
+            "inc-int-approved",
+            "inc-int-executing",
+            "inc-int-verifying",
+            "inc-int-proposed",
+        ):
+            states_when_monitor_started[inc_id] = temp_repo.get_incident(inc_id).state
+
+    restart_called = False
+
+    def spy_restart(**kw):
+        nonlocal restart_called
+        restart_called = True
+
+    orig_repo = api_module.repository
+    orig_executor = api_module.executor
+    api_module.repository = temp_repo
+    api_module.executor.repo = temp_repo
+    try:
+        with patch.object(api_module, "run_monitor_loop", side_effect=fake_monitor_loop):
+            with patch.dict(ACTION_REGISTRY, {"restart_demo_service": spy_restart}):
+                with TestClient(app, raise_server_exceptions=True):
+                    pass
+    finally:
+        api_module.repository = orig_repo
+        api_module.executor = orig_executor
+
+    assert restart_called is False
+
+    for inc_id in ("inc-int-approved", "inc-int-executing", "inc-int-verifying"):
+        assert states_when_monitor_started[inc_id] == IncidentState.FAILED
+        inc = temp_repo.get_incident(inc_id)
+        assert inc is not None
+        assert inc.state == IncidentState.FAILED
+        events = [e.event_type for e in temp_repo.get_audit_trail(inc_id)]
+        assert "INCIDENT_INTERRUPTED" in events
+
+    assert states_when_monitor_started["inc-int-proposed"] == IncidentState.ACTION_PROPOSED
+    proposed_inc = temp_repo.get_incident("inc-int-proposed")
+    assert proposed_inc is not None
+    assert proposed_inc.state == IncidentState.ACTION_PROPOSED
+    assert "INCIDENT_INTERRUPTED" not in [
+        e.event_type for e in temp_repo.get_audit_trail("inc-int-proposed")
+    ]

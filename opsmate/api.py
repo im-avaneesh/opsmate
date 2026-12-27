@@ -33,10 +33,42 @@ monitor_stop_event = threading.Event()
 monitor_thread: Optional[threading.Thread] = None
 
 
+INTERRUPTED_STATES = (
+    IncidentState.APPROVED,
+    IncidentState.EXECUTING,
+    IncidentState.VERIFYING,
+)
+
+
+def recover_interrupted_incidents(repo: IncidentRepository) -> List[Incident]:
+    """Mark any in-flight incidents from a previous process run as FAILED.
+
+    Never re-runs a restart automatically. Leaves OPEN and ACTION_PROPOSED alone.
+    """
+    recovered: List[Incident] = []
+    for state in INTERRUPTED_STATES:
+        for incident in repo.list_incidents(state=state):
+            updated = repo.transition_state(incident.id, IncidentState.FAILED)
+            repo.append_audit_log(
+                AuditEntry(
+                    incident_id=incident.id,
+                    event_type="INCIDENT_INTERRUPTED",
+                    actor="system:startup",
+                    details={
+                        "previous_state": state.value,
+                        "reason": "OpsMate restarted while incident was in progress",
+                    },
+                )
+            )
+            recovered.append(updated)
+    return recovered
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Start background monitoring thread on API startup and stop on shutdown."""
+    """Recover interrupted incidents, start background monitor, and stop on shutdown."""
     global monitor_thread
+    recover_interrupted_incidents(repository)
     monitor_stop_event.clear()
     monitor_thread = threading.Thread(
         target=run_monitor_loop,
