@@ -1,0 +1,1240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>OpsMate — AIOps Operations Dashboard</title>
+  <style>
+    :root {
+      --bg-primary: #0f172a;
+      --bg-secondary: #1e293b;
+      --bg-card: #182234;
+      --bg-hover: #273549;
+      --border-color: #334155;
+      --border-focus: #38bdf8;
+      --text-primary: #f8fafc;
+      --text-secondary: #94a3b8;
+      --text-muted: #64748b;
+      
+      --color-healthy: #10b981;
+      --color-healthy-bg: rgba(16, 185, 129, 0.15);
+      --color-unhealthy: #ef4444;
+      --color-unhealthy-bg: rgba(239, 68, 68, 0.15);
+      --color-warning: #f59e0b;
+      --color-warning-bg: rgba(245, 158, 11, 0.15);
+      --color-info: #38bdf8;
+      --color-info-bg: rgba(56, 189, 248, 0.15);
+      --color-indigo: #818cf8;
+      
+      --font-sans: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: var(--font-sans);
+      background-color: var(--bg-primary);
+      color: var(--text-primary);
+      line-height: 1.5;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* Top Navigation Bar */
+    header {
+      background-color: var(--bg-secondary);
+      border-bottom: 1px solid var(--border-color);
+      padding: 0.75rem 1.5rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 1rem;
+      position: sticky;
+      top: 0;
+      z-index: 100;
+    }
+
+    .brand-group {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+    }
+
+    .brand-icon {
+      background: linear-gradient(135deg, #0284c7, #38bdf8);
+      color: #fff;
+      font-weight: 800;
+      font-size: 1.1rem;
+      width: 2.25rem;
+      height: 2.25rem;
+      border-radius: 0.5rem;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 2px 8px rgba(56, 189, 248, 0.3);
+    }
+
+    .brand-title {
+      font-size: 1.25rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--text-primary);
+    }
+
+    .brand-subtitle {
+      font-size: 0.75rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--color-info);
+      font-weight: 600;
+      background: var(--color-info-bg);
+      padding: 0.15rem 0.5rem;
+      border-radius: 1rem;
+    }
+
+    /* Telemetry Header Strip */
+    .telemetry-strip {
+      display: flex;
+      align-items: center;
+      gap: 1.25rem;
+      flex-wrap: wrap;
+    }
+
+    .telemetry-pill {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      background: var(--bg-card);
+      border: 1px solid var(--border-color);
+      padding: 0.35rem 0.75rem;
+      border-radius: 0.5rem;
+      font-size: 0.825rem;
+    }
+
+    .telemetry-label {
+      color: var(--text-secondary);
+      font-weight: 500;
+    }
+
+    .telemetry-value {
+      font-family: var(--font-mono);
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .status-dot {
+      width: 0.6rem;
+      height: 0.6rem;
+      border-radius: 50%;
+      display: inline-block;
+    }
+    .status-dot.healthy { background-color: var(--color-healthy); box-shadow: 0 0 8px var(--color-healthy); }
+    .status-dot.unhealthy { background-color: var(--color-unhealthy); box-shadow: 0 0 8px var(--color-unhealthy); }
+    .status-dot.offline { background-color: var(--text-muted); }
+
+    /* Controls Bar (Refresh / Pause) */
+    .controls-strip {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+    }
+
+    .timestamp-tag {
+      font-size: 0.75rem;
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+    }
+
+    button {
+      font-family: var(--font-sans);
+      cursor: pointer;
+      border-radius: 0.375rem;
+      border: 1px solid transparent;
+      padding: 0.4rem 0.8rem;
+      font-size: 0.825rem;
+      font-weight: 600;
+      transition: all 0.15s ease;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+    }
+
+    button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+      pointer-events: none;
+    }
+
+    .btn-secondary {
+      background: var(--bg-card);
+      border-color: var(--border-color);
+      color: var(--text-primary);
+    }
+    .btn-secondary:hover {
+      background: var(--bg-hover);
+      border-color: var(--border-focus);
+    }
+
+    .btn-approve {
+      background: var(--color-healthy);
+      color: #022c22;
+      font-weight: 700;
+    }
+    .btn-approve:hover {
+      background: #059669;
+      color: #ffffff;
+      box-shadow: 0 0 12px rgba(16, 185, 129, 0.4);
+    }
+
+    .btn-reject {
+      background: #dc2626;
+      color: #ffffff;
+      font-weight: 700;
+    }
+    .btn-reject:hover {
+      background: #b91c1c;
+      box-shadow: 0 0 12px rgba(239, 68, 68, 0.4);
+    }
+
+    /* Main Content Layout (2 columns) */
+    main {
+      flex: 1;
+      padding: 1.25rem 1.5rem;
+      display: grid;
+      grid-template-columns: 360px 1fr;
+      gap: 1.5rem;
+      max-width: 1600px;
+      margin: 0 auto;
+      width: 100%;
+    }
+
+    @media (max-width: 1024px) {
+      main {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    /* Cards & Containers */
+    .card {
+      background-color: var(--bg-secondary);
+      border: 1px solid var(--border-color);
+      border-radius: 0.625rem;
+      padding: 1.25rem;
+      display: flex;
+      flex-direction: column;
+      gap: 1rem;
+    }
+
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--border-color);
+      padding-bottom: 0.75rem;
+    }
+
+    .card-title {
+      font-size: 0.95rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-secondary);
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    /* Left Panel: Incident Stream */
+    .incident-stream {
+      display: flex;
+      flex-direction: column;
+      height: calc(100vh - 120px);
+      position: sticky;
+      top: 5rem;
+    }
+
+    .incident-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.65rem;
+      overflow-y: auto;
+      flex: 1;
+      padding-right: 0.25rem;
+    }
+
+    .incident-item {
+      background-color: var(--bg-card);
+      border: 1px solid var(--border-color);
+      border-radius: 0.5rem;
+      padding: 0.85rem;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      display: flex;
+      flex-direction: column;
+      gap: 0.4rem;
+    }
+
+    .incident-item:hover {
+      background-color: var(--bg-hover);
+      border-color: var(--border-focus);
+      transform: translateY(-1px);
+    }
+
+    .incident-item.selected {
+      border-color: var(--border-focus);
+      background-color: var(--bg-hover);
+      box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.2);
+    }
+
+    .incident-item-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .incident-id {
+      font-family: var(--font-mono);
+      font-weight: 700;
+      font-size: 0.85rem;
+      color: var(--text-primary);
+    }
+
+    .badge {
+      font-size: 0.7rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      padding: 0.15rem 0.5rem;
+      border-radius: 0.25rem;
+      letter-spacing: 0.04em;
+    }
+
+    .badge-open { background: var(--color-warning-bg); color: var(--color-warning); border: 1px solid var(--color-warning); }
+    .badge-action_proposed { background: rgba(245, 158, 11, 0.2); color: #fbbf24; border: 1px solid #f59e0b; animation: pulse 2s infinite; }
+    .badge-approved { background: rgba(129, 140, 248, 0.2); color: var(--color-indigo); border: 1px solid var(--color-indigo); }
+    .badge-executing { background: var(--color-info-bg); color: var(--color-info); border: 1px solid var(--color-info); }
+    .badge-verifying { background: rgba(14, 165, 233, 0.2); color: #38bdf8; border: 1px solid #0284c7; }
+    .badge-resolved { background: var(--color-healthy-bg); color: var(--color-healthy); border: 1px solid var(--color-healthy); }
+    .badge-failed { background: var(--color-unhealthy-bg); color: var(--color-unhealthy); border: 1px solid var(--color-unhealthy); }
+    .badge-rejected { background: rgba(100, 116, 139, 0.2); color: var(--text-muted); border: 1px solid var(--text-muted); }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.6; }
+    }
+
+    .incident-meta {
+      font-size: 0.775rem;
+      color: var(--text-secondary);
+      display: flex;
+      justify-content: space-between;
+    }
+
+    .incident-error {
+      font-size: 0.8rem;
+      color: #fca5a5;
+      font-family: var(--font-mono);
+      background: rgba(239, 68, 68, 0.1);
+      padding: 0.25rem 0.5rem;
+      border-radius: 0.25rem;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* Right Panel: Incident Details & Controls */
+    .incident-detail-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 1.25rem;
+    }
+
+    .detail-section {
+      background: var(--bg-card);
+      border: 1px solid var(--border-color);
+      border-radius: 0.5rem;
+      padding: 1rem 1.25rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+    }
+
+    .section-title {
+      font-size: 0.8rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      font-weight: 700;
+      color: var(--text-secondary);
+      border-bottom: 1px solid var(--border-color);
+      padding-bottom: 0.4rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .data-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 1rem;
+    }
+
+    .data-item {
+      display: flex;
+      flex-direction: column;
+      gap: 0.2rem;
+    }
+
+    .data-label {
+      font-size: 0.75rem;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      font-weight: 600;
+    }
+
+    .data-val {
+      font-size: 0.9rem;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+    .data-val.mono {
+      font-family: var(--font-mono);
+    }
+
+    /* Action Decision Box (Approval Gate) */
+    .decision-box {
+      border: 1px solid #d97706;
+      background: rgba(217, 119, 6, 0.08);
+      border-radius: 0.5rem;
+      padding: 1.25rem;
+      display: flex;
+      flex-direction: column;
+      gap: 1rem;
+    }
+
+    .decision-box.resolved {
+      border-color: var(--color-healthy);
+      background: var(--color-healthy-bg);
+    }
+    .decision-box.failed {
+      border-color: var(--color-unhealthy);
+      background: var(--color-unhealthy-bg);
+    }
+    .decision-box.rejected {
+      border-color: var(--text-muted);
+      background: rgba(100, 116, 139, 0.1);
+    }
+
+    .decision-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-weight: 700;
+      color: #fbbf24;
+    }
+
+    .decision-controls {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+    }
+
+    .input-field {
+      background: var(--bg-primary);
+      border: 1px solid var(--border-color);
+      color: var(--text-primary);
+      padding: 0.45rem 0.75rem;
+      border-radius: 0.375rem;
+      font-size: 0.85rem;
+      outline: none;
+    }
+    .input-field:focus {
+      border-color: var(--border-focus);
+    }
+
+    /* Verification Probes Table */
+    .probes-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.825rem;
+    }
+
+    .probes-table th {
+      text-align: left;
+      padding: 0.5rem;
+      background: var(--bg-secondary);
+      color: var(--text-secondary);
+      border-bottom: 1px solid var(--border-color);
+      font-size: 0.75rem;
+      text-transform: uppercase;
+    }
+
+    .probes-table td {
+      padding: 0.5rem;
+      border-bottom: 1px solid var(--border-color);
+      font-family: var(--font-mono);
+    }
+
+    .probes-table tr:last-child td {
+      border-bottom: none;
+    }
+
+    /* Audit Timeline */
+    .timeline {
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+      position: relative;
+      padding-left: 1rem;
+      border-left: 2px solid var(--border-color);
+      margin-left: 0.5rem;
+    }
+
+    .timeline-item {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      gap: 0.2rem;
+    }
+
+    .timeline-dot {
+      position: absolute;
+      left: calc(-1rem - 5px);
+      top: 0.35rem;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--border-focus);
+      border: 2px solid var(--bg-card);
+    }
+
+    .timeline-header {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: 0.8rem;
+    }
+
+    .timeline-event {
+      font-family: var(--font-mono);
+      font-weight: 700;
+      color: var(--color-info);
+    }
+
+    .timeline-actor {
+      background: var(--bg-secondary);
+      padding: 0.1rem 0.4rem;
+      border-radius: 0.25rem;
+      font-size: 0.7rem;
+      color: var(--text-secondary);
+      border: 1px solid var(--border-color);
+    }
+
+    .timeline-time {
+      font-size: 0.75rem;
+      color: var(--text-muted);
+      margin-left: auto;
+      font-family: var(--font-mono);
+    }
+
+    .timeline-details {
+      font-size: 0.775rem;
+      color: var(--text-secondary);
+      background: var(--bg-primary);
+      padding: 0.4rem 0.6rem;
+      border-radius: 0.375rem;
+      border: 1px solid var(--border-color);
+      font-family: var(--font-mono);
+      white-space: pre-wrap;
+      word-break: break-all;
+    }
+
+    /* Banner / Feedback */
+    .banner {
+      padding: 0.75rem 1rem;
+      border-radius: 0.375rem;
+      font-size: 0.85rem;
+      display: none;
+    }
+    .banner.error {
+      background: var(--color-unhealthy-bg);
+      border: 1px solid var(--color-unhealthy);
+      color: #fca5a5;
+      display: block;
+    }
+    .banner.success {
+      background: var(--color-healthy-bg);
+      border: 1px solid var(--color-healthy);
+      color: #6ee7b7;
+      display: block;
+    }
+
+    /* Spinner */
+    .spinner {
+      border: 2px solid rgba(255, 255, 255, 0.2);
+      border-top-color: #ffffff;
+      border-radius: 50%;
+      width: 14px;
+      height: 14px;
+      animation: spin 0.8s linear infinite;
+      display: inline-block;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    .empty-state {
+      padding: 3rem 1rem;
+      text-align: center;
+      color: var(--text-muted);
+      font-size: 0.9rem;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Top Header Navigation -->
+  <header>
+    <div class="brand-group">
+      <div class="brand-icon">⚡</div>
+      <div>
+        <div class="brand-title">OpsMate</div>
+      </div>
+      <span class="brand-subtitle">Control Plane Dashboard</span>
+    </div>
+
+    <!-- Live Service Telemetry Strip -->
+    <div class="telemetry-strip" id="telemetryStrip">
+      <div class="telemetry-pill">
+        <span class="status-dot healthy" id="apiDot"></span>
+        <span class="telemetry-label">OpsMate API:</span>
+        <span class="telemetry-value" id="apiStatus">Connecting...</span>
+      </div>
+
+      <div class="telemetry-pill">
+        <span class="status-dot healthy" id="demoDot"></span>
+        <span class="telemetry-label">Demo Service:</span>
+        <span class="telemetry-value" id="demoStatus">Checking...</span>
+        <span class="telemetry-label" id="demoPort" style="font-size:0.75rem;">(:8001)</span>
+      </div>
+
+      <div class="telemetry-pill">
+        <span class="telemetry-label">Latency:</span>
+        <span class="telemetry-value" id="demoLatency">-- ms</span>
+      </div>
+
+      <div class="telemetry-pill">
+        <span class="telemetry-label">Host CPU:</span>
+        <span class="telemetry-value" id="hostCpu">--%</span>
+        <span class="telemetry-label">| RAM:</span>
+        <span class="telemetry-value" id="hostRam">--%</span>
+      </div>
+    </div>
+
+    <!-- Auto-Refresh & Actions Strip -->
+    <div class="controls-strip">
+      <span class="timestamp-tag" id="lastUpdated">Updated: --:--:--</span>
+      <button class="btn-secondary" id="btnPause" onclick="togglePause()" title="Pause/Resume Polling">
+        <span id="pauseIcon">⏸</span> <span id="pauseLabel">Pause</span>
+      </button>
+      <button class="btn-secondary" onclick="manualRefresh()" title="Fetch fresh state now">
+        ↻ Refresh
+      </button>
+    </div>
+  </header>
+
+  <!-- Feedback Banner for Errors or Conflicts -->
+  <div id="feedbackBanner" class="banner" style="margin: 0.75rem 1.5rem -0.5rem 1.5rem; display:none;"></div>
+
+  <!-- Main Layout -->
+  <main>
+    <!-- Left Column: Incidents Stream -->
+    <section class="card incident-stream">
+      <div class="card-header">
+        <span class="card-title">
+          <span>Incidents Stream</span>
+          <span class="badge" id="incidentCountBadge" style="background:var(--border-color); color:var(--text-primary);">0</span>
+        </span>
+        <span class="telemetry-label" style="font-size:0.75rem;" id="activeCountLabel">0 active</span>
+      </div>
+
+      <div class="incident-list" id="incidentListContainer">
+        <div class="empty-state">Loading incident records...</div>
+      </div>
+    </section>
+
+    <!-- Right Column: Incident Detail, HITL Gate, Verification & Audit -->
+    <section class="incident-detail-panel">
+      <!-- Detail Card -->
+      <article class="card" id="detailCard">
+        <div class="card-header">
+          <span class="card-title" id="detailTitle">Incident Detail</span>
+          <span class="badge" id="detailStateBadge">--</span>
+        </div>
+
+        <div id="detailContent">
+          <div class="empty-state">Select an incident from the stream to inspect details, grant approval, or view verification results.</div>
+        </div>
+      </article>
+    </section>
+  </main>
+
+  <!-- Dashboard JavaScript Logic -->
+  <script>
+    // Global Application State
+    let selectedIncidentId = null;
+    let isPaused = false;
+    let refreshIntervalMs = 2500;
+    let refreshTimer = null;
+    let isActionExecuting = false;
+
+    // DOM Elements
+    const apiStatusEl = document.getElementById('apiStatus');
+    const apiDotEl = document.getElementById('apiDot');
+    const demoStatusEl = document.getElementById('demoStatus');
+    const demoDotEl = document.getElementById('demoDot');
+    const demoLatencyEl = document.getElementById('demoLatency');
+    const hostCpuEl = document.getElementById('hostCpu');
+    const hostRamEl = document.getElementById('hostRam');
+    const lastUpdatedEl = document.getElementById('lastUpdated');
+    const btnPauseEl = document.getElementById('btnPause');
+    const pauseIconEl = document.getElementById('pauseIcon');
+    const pauseLabelEl = document.getElementById('pauseLabel');
+    const feedbackBannerEl = document.getElementById('feedbackBanner');
+    const incidentCountBadgeEl = document.getElementById('incidentCountBadge');
+    const activeCountLabelEl = document.getElementById('activeCountLabel');
+    const incidentListContainerEl = document.getElementById('incidentListContainer');
+    const detailTitleEl = document.getElementById('detailTitle');
+    const detailStateBadgeEl = document.getElementById('detailStateBadge');
+    const detailContentEl = document.getElementById('detailContent');
+
+    // Helper: Show Feedback Banner
+    function showBanner(message, type = 'error', durationMs = 6000) {
+      feedbackBannerEl.textContent = message;
+      feedbackBannerEl.className = `banner ${type}`;
+      feedbackBannerEl.style.display = 'block';
+      if (durationMs > 0) {
+        setTimeout(() => {
+          feedbackBannerEl.style.display = 'none';
+        }, durationMs);
+      }
+    }
+
+    function clearBanner() {
+      feedbackBannerEl.style.display = 'none';
+      feedbackBannerEl.textContent = '';
+    }
+
+    // Helper: State Badge Class
+    function getStateBadgeClass(state) {
+      const s = (state || '').toLowerCase();
+      return `badge badge-${s}`;
+    }
+
+    // 1. Fetch System Telemetry (/status)
+    async function fetchSystemStatus() {
+      try {
+        const resp = await fetch('/status');
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const data = await resp.json();
+
+        apiStatusEl.textContent = data.opsmate_status || 'operational';
+        apiDotEl.className = 'status-dot healthy';
+
+        const demoHealth = data.demo_service_health || {};
+        if (demoHealth.healthy) {
+          demoStatusEl.textContent = `200 OK`;
+          demoDotEl.className = 'status-dot healthy';
+        } else {
+          demoStatusEl.textContent = demoHealth.status_code ? `HTTP ${demoHealth.status_code}` : 'Unavailable';
+          demoDotEl.className = 'status-dot unhealthy';
+        }
+
+        demoLatencyEl.textContent = demoHealth.latency_ms !== undefined ? `${demoHealth.latency_ms} ms` : '-- ms';
+
+        if (data.host_metrics) {
+          hostCpuEl.textContent = `${data.host_metrics.cpu_percent}%`;
+          hostRamEl.textContent = `${data.host_metrics.memory_percent}%`;
+        }
+
+        activeCountLabelEl.textContent = `${data.active_incidents_count || 0} active`;
+      } catch (err) {
+        apiStatusEl.textContent = 'Unreachable';
+        apiDotEl.className = 'status-dot offline';
+        demoStatusEl.textContent = 'Unknown';
+        demoDotEl.className = 'status-dot offline';
+      }
+    }
+
+    // 2. Fetch Incidents List (/incidents)
+    async function fetchIncidents() {
+      try {
+        const resp = await fetch('/incidents');
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const incidents = await resp.json();
+
+        incidentCountBadgeEl.textContent = incidents.length;
+
+        if (!incidents || incidents.length === 0) {
+          incidentListContainerEl.innerHTML = '<div class="empty-state">No incidents detected.<br>Demo service is operating normally.</div>';
+          if (!selectedIncidentId) {
+            renderEmptyDetail();
+          }
+          return;
+        }
+
+        // If no incident selected yet, automatically select the first one (most recent)
+        if (!selectedIncidentId && incidents.length > 0) {
+          selectedIncidentId = incidents[0].id;
+        }
+
+        // Render incident cards
+        incidentListContainerEl.innerHTML = incidents.map(inc => {
+          const isSelected = inc.id === selectedIncidentId;
+          const badgeClass = getStateBadgeClass(inc.state);
+          const timeStr = inc.created_at ? new Date(inc.created_at).toLocaleTimeString() : '';
+
+          return `
+            <div class="incident-item ${isSelected ? 'selected' : ''}" onclick="selectIncident('${inc.id}')">
+              <div class="incident-item-top">
+                <span class="incident-id">${inc.id}</span>
+                <span class="${badgeClass}">${inc.state}</span>
+              </div>
+              <div class="incident-error">${escapeHtml(inc.error_details || 'Failure detected')}</div>
+              <div class="incident-meta">
+                <span>Streak: <strong>${inc.failure_count}</strong></span>
+                <span>${timeStr}</span>
+              </div>
+            </div>
+          `;
+        }).join('');
+
+        // Fetch detail for selected incident
+        if (selectedIncidentId) {
+          await fetchSelectedIncidentDetail(selectedIncidentId);
+        }
+      } catch (err) {
+        console.error('Error fetching incidents:', err);
+      }
+    }
+
+    // 3. Fetch Full Detail & Audit Trail for Selected Incident (/incidents/{id})
+    async function fetchSelectedIncidentDetail(incidentId) {
+      if (isActionExecuting) return; // Do not overwrite while waiting for approval response
+
+      try {
+        const resp = await fetch(`/incidents/${incidentId}`);
+        if (resp.status === 404) {
+          selectedIncidentId = null;
+          renderEmptyDetail();
+          return;
+        }
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const data = await resp.json();
+        renderIncidentDetail(data.incident, data.audit_trail || []);
+      } catch (err) {
+        console.error('Error fetching incident detail:', err);
+      }
+    }
+
+    // Select an Incident
+    function selectIncident(id) {
+      selectedIncidentId = id;
+      // Immediate UI selection refresh
+      const items = document.querySelectorAll('.incident-item');
+      items.forEach(el => el.classList.remove('selected'));
+      fetchIncidents();
+    }
+
+    function renderEmptyDetail() {
+      detailTitleEl.textContent = 'Incident Detail';
+      detailStateBadgeEl.textContent = '--';
+      detailStateBadgeEl.className = 'badge';
+      detailContentEl.innerHTML = '<div class="empty-state">Select an incident from the stream to inspect details, grant approval, or view verification results.</div>';
+    }
+
+    // Escape HTML to prevent injection
+    function escapeHtml(str) {
+      if (!str) return '';
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+    }
+
+    // 4. Render Selected Incident Details & HITL Gate
+    function renderIncidentDetail(incident, auditTrail) {
+      if (!incident) return renderEmptyDetail();
+
+      detailTitleEl.textContent = `${incident.id} (${incident.service_name})`;
+      detailStateBadgeEl.textContent = incident.state;
+      detailStateBadgeEl.className = getStateBadgeClass(incident.state);
+
+      const propAction = incident.proposed_action || {};
+      const execResult = incident.execution_result;
+      const verifResult = incident.verification_result;
+
+      // Construct Decision / Action Gate HTML
+      let decisionHtml = '';
+      if (incident.state === 'ACTION_PROPOSED') {
+        decisionHtml = `
+          <div class="decision-box">
+            <div class="decision-header">
+              <span>⚠ Human Authorization Required</span>
+              <span style="font-size:0.8rem; font-weight:normal;">Strict Policy Check Enforced</span>
+            </div>
+            <p style="font-size:0.85rem; color:var(--text-secondary);">
+              Deterministic triage recommends: <strong>${escapeHtml(propAction.action_id || 'restart_demo_service')}</strong> on target <code>${escapeHtml(propAction.target || 'demo_service')}</code>.
+              OpsMate policy blocks all execution until explicitly approved.
+            </p>
+            <div class="decision-controls">
+              <input type="text" id="operatorInput" class="input-field" value="human:operator" placeholder="Operator Identity" style="width:160px;" />
+              <input type="text" id="notesInput" class="input-field" value="Approved via Dashboard" placeholder="Approval Notes" style="flex:1;" />
+              <button class="btn-approve" id="btnApprove" onclick="handleApprove('${incident.id}')">
+                ✓ Approve &amp; Execute
+              </button>
+              <button class="btn-reject" id="btnReject" onclick="handleReject('${incident.id}')">
+                ✕ Reject Action
+              </button>
+            </div>
+          </div>
+        `;
+      } else if (incident.state === 'RESOLVED') {
+        decisionHtml = `
+          <div class="decision-box resolved">
+            <div class="decision-header" style="color:var(--color-healthy);">
+              <span>✓ Incident Resolved</span>
+              <span style="font-size:0.8rem; font-family:var(--font-mono); color:var(--text-secondary);">Approved by: ${escapeHtml(incident.approved_by || 'human')}</span>
+            </div>
+            <p style="font-size:0.85rem; color:#6ee7b7;">
+              Remediation executed cleanly and post-action health verification passed with 200 OK.
+            </p>
+          </div>
+        `;
+      } else if (incident.state === 'FAILED') {
+        decisionHtml = `
+          <div class="decision-box failed">
+            <div class="decision-header" style="color:var(--color-unhealthy);">
+              <span>✕ Remediation Failed Verification</span>
+              <span style="font-size:0.8rem; font-family:var(--font-mono); color:var(--text-secondary);">Approved by: ${escapeHtml(incident.approved_by || 'human')}</span>
+            </div>
+            <p style="font-size:0.85rem; color:#fca5a5;">
+              Action executed, but post-verification probes confirmed service remained unhealthy. Incident is marked FAILED and will NOT be automatically retried.
+            </p>
+          </div>
+        `;
+      } else if (incident.state === 'REJECTED') {
+        decisionHtml = `
+          <div class="decision-box rejected">
+            <div class="decision-header" style="color:var(--text-muted);">
+              <span>✕ Action Rejected by Operator</span>
+            </div>
+            <p style="font-size:0.85rem; color:var(--text-secondary);">
+              Proposed remediation was denied by human operator. Zero commands were executed.
+            </p>
+          </div>
+        `;
+      }
+
+      // Verification Probes Table HTML
+      let verifHtml = '';
+      if (verifResult) {
+        const probesList = verifResult.probes || [];
+        const rows = probesList.map(p => `
+          <tr>
+            <td>#${p.attempt}</td>
+            <td><span class="badge ${p.healthy ? 'badge-resolved' : 'badge-failed'}">${p.healthy ? 'PASSED' : 'FAILED'}</span></td>
+            <td>${p.status_code ? p.status_code : '--'}</td>
+            <td>${p.response_time_ms !== undefined ? p.response_time_ms + ' ms' : '--'}</td>
+            <td style="color:${p.healthy ? 'var(--color-healthy)' : 'var(--color-unhealthy)'};">${escapeHtml(p.error || '200 OK')}</td>
+          </tr>
+        `).join('');
+
+        verifHtml = `
+          <div class="detail-section">
+            <div class="section-title">
+              <span>Post-Action Verification Probes</span>
+              <span class="badge ${verifResult.verified_healthy ? 'badge-resolved' : 'badge-failed'}">
+                ${verifResult.verified_healthy ? 'Healthy Verified' : 'Verification Failed'}
+              </span>
+            </div>
+            <div style="font-size:0.85rem; color:var(--text-secondary);">
+              <strong>Summary:</strong> ${escapeHtml(verifResult.summary)}
+            </div>
+            <table class="probes-table">
+              <thead>
+                <tr>
+                  <th>Attempt</th>
+                  <th>Outcome</th>
+                  <th>HTTP Status</th>
+                  <th>Latency</th>
+                  <th>Probe Result</th>
+                </tr>
+              </thead>
+              <tbody>${rows}</tbody>
+            </table>
+          </div>
+        `;
+      }
+
+      // Execution Details HTML
+      let execHtml = '';
+      if (execResult) {
+        execHtml = `
+          <div class="detail-section">
+            <div class="section-title">
+              <span>Execution Summary</span>
+              <span class="badge ${execResult.success ? 'badge-resolved' : 'badge-failed'}">
+                ${execResult.success ? 'Executed' : 'Crashed'}
+              </span>
+            </div>
+            <div class="data-grid">
+              <div class="data-item">
+                <span class="data-label">Action Handler</span>
+                <span class="data-val mono">${escapeHtml(execResult.action_id)}</span>
+              </div>
+              <div class="data-item">
+                <span class="data-label">Process Transition</span>
+                <span class="data-val mono">PID ${execResult.details && execResult.details.stop_info ? execResult.details.stop_info.old_pid : '--'} → PID ${execResult.details ? execResult.details.new_pid : '--'}</span>
+              </div>
+              <div class="data-item">
+                <span class="data-label">Execution Message</span>
+                <span class="data-val" style="font-size:0.825rem;">${escapeHtml(execResult.message)}</span>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      // Audit Timeline HTML
+      let auditHtml = '';
+      if (auditTrail && auditTrail.length > 0) {
+        const events = auditTrail.map(e => `
+          <div class="timeline-item">
+            <div class="timeline-dot"></div>
+            <div class="timeline-header">
+              <span class="timeline-event">${escapeHtml(e.event_type)}</span>
+              <span class="timeline-actor">${escapeHtml(e.actor)}</span>
+              <span class="timeline-time">${e.timestamp ? new Date(e.timestamp).toLocaleTimeString() : ''}</span>
+            </div>
+            <div class="timeline-details">${escapeHtml(JSON.stringify(e.details, null, 2))}</div>
+          </div>
+        `).join('');
+
+        auditHtml = `
+          <div class="detail-section">
+            <div class="section-title">
+              <span>Immutable Audit Ledger</span>
+              <span style="font-size:0.75rem; color:var(--text-muted); font-family:var(--font-mono);">${auditTrail.length} Events</span>
+            </div>
+            <div class="timeline">${events}</div>
+          </div>
+        `;
+      }
+
+      // Assemble Full Detail View
+      detailContentEl.innerHTML = `
+        <!-- Incident Overview Grid -->
+        <div class="detail-section">
+          <div class="data-grid">
+            <div class="data-item">
+              <span class="data-label">Incident ID</span>
+              <span class="data-val mono">${incident.id}</span>
+            </div>
+            <div class="data-item">
+              <span class="data-label">Target Service</span>
+              <span class="data-val mono">${escapeHtml(incident.service_name)}</span>
+            </div>
+            <div class="data-item">
+              <span class="data-label">Sustained Failures</span>
+              <span class="data-val" style="color:var(--color-unhealthy); font-weight:700;">${incident.failure_count} consecutive</span>
+            </div>
+            <div class="data-item">
+              <span class="data-label">Detected Error</span>
+              <span class="data-val mono" style="color:#fca5a5;">${escapeHtml(incident.error_details)}</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Proposed Action (Triage) -->
+        <div class="detail-section">
+          <div class="section-title">
+            <span>Proposed Remediation (Deterministic Triage)</span>
+            <span class="badge badge-action_proposed">Awaiting Decision</span>
+          </div>
+          <div class="data-grid">
+            <div class="data-item">
+              <span class="data-label">Allowlisted Action</span>
+              <span class="data-val mono" style="color:var(--color-info);">${escapeHtml(propAction.action_id || '--')}</span>
+            </div>
+            <div class="data-item">
+              <span class="data-label">Target Validation</span>
+              <span class="data-val mono">${escapeHtml(propAction.target || '--')}</span>
+            </div>
+            <div class="data-item" style="grid-column: 1 / -1;">
+              <span class="data-label">Triage Justification</span>
+              <span class="data-val" style="font-size:0.85rem; color:var(--text-secondary);">${escapeHtml(propAction.reason || '--')}</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Human Authorization Gate -->
+        ${decisionHtml}
+
+        <!-- Execution Result (if present) -->
+        ${execHtml}
+
+        <!-- Post-Action Verification Probes (if present) -->
+        ${verifHtml}
+
+        <!-- Audit Ledger Timeline -->
+        ${auditHtml}
+      `;
+    }
+
+    // 5. Handle Action Approval (POST /incidents/{id}/approve)
+    async function handleApprove(incidentId) {
+      const operator = document.getElementById('operatorInput').value.trim() || 'human:operator';
+      const notes = document.getElementById('notesInput').value.trim() || 'Approved via OpsMate Dashboard';
+
+      const btnApprove = document.getElementById('btnApprove');
+      const btnReject = document.getElementById('btnReject');
+
+      if (!confirm(`Grant authorization to execute 'restart_demo_service' on target 'demo_service'?\n\nApprover: ${operator}`)) {
+        return;
+      }
+
+      isActionExecuting = true;
+      btnApprove.disabled = true;
+      btnReject.disabled = true;
+      btnApprove.innerHTML = `<span class="spinner"></span> Executing &amp; Verifying...`;
+
+      try {
+        const resp = await fetch(`/incidents/${incidentId}/approve`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ approved_by: operator, notes: notes })
+        });
+
+        if (resp.status === 409) {
+          const errData = await resp.json().catch(() => ({}));
+          showBanner(`Conflict (409): ${errData.detail || 'Incident is no longer in ACTION_PROPOSED state.'}`, 'error');
+          isActionExecuting = false;
+          await manualRefresh();
+          return;
+        }
+
+        if (!resp.ok) {
+          const errData = await resp.json().catch(() => ({}));
+          throw new Error(errData.detail || `Server error (HTTP ${resp.status})`);
+        }
+
+        const data = await resp.json();
+        showBanner(`Remediation executed. Outcome: ${data.incident.state}`, data.incident.state === 'RESOLVED' ? 'success' : 'error');
+
+        isActionExecuting = false;
+        // Update view directly with returned state
+        renderIncidentDetail(data.incident, data.audit_trail || []);
+        // Refresh incident stream and status
+        await fetchIncidents();
+        await fetchSystemStatus();
+      } catch (err) {
+        showBanner(`Approval failed: ${err.message}`, 'error');
+        isActionExecuting = false;
+        await manualRefresh();
+      }
+    }
+
+    // 6. Handle Action Rejection (POST /incidents/{id}/reject)
+    async function handleReject(incidentId) {
+      const operator = document.getElementById('operatorInput').value.trim() || 'human:operator';
+      const reason = prompt('Please enter the reason for rejecting this remediation action:', 'Operator rejected action') || 'Rejected by operator';
+
+      const btnApprove = document.getElementById('btnApprove');
+      const btnReject = document.getElementById('btnReject');
+
+      isActionExecuting = true;
+      btnApprove.disabled = true;
+      btnReject.disabled = true;
+
+      try {
+        const resp = await fetch(`/incidents/${incidentId}/reject`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ rejected_by: operator, reason: reason })
+        });
+
+        if (resp.status === 409) {
+          const errData = await resp.json().catch(() => ({}));
+          showBanner(`Conflict (409): ${errData.detail || 'Incident is no longer in ACTION_PROPOSED state.'}`, 'error');
+          isActionExecuting = false;
+          await manualRefresh();
+          return;
+        }
+
+        if (!resp.ok) {
+          const errData = await resp.json().catch(() => ({}));
+          throw new Error(errData.detail || `Server error (HTTP ${resp.status})`);
+        }
+
+        const data = await resp.json();
+        showBanner(`Action rejected. Incident marked REJECTED.`, 'success');
+
+        isActionExecuting = false;
+        renderIncidentDetail(data.incident, data.audit_trail || []);
+        await fetchIncidents();
+        await fetchSystemStatus();
+      } catch (err) {
+        showBanner(`Rejection failed: ${err.message}`, 'error');
+        isActionExecuting = false;
+        await manualRefresh();
+      }
+    }
+
+    // 7. Auto-Refresh Loop & Pause Control
+    async function refreshCycle() {
+      if (isPaused || isActionExecuting) return;
+      await fetchSystemStatus();
+      await fetchIncidents();
+      lastUpdatedEl.textContent = `Updated: ${new Date().toLocaleTimeString()}`;
+    }
+
+    async function manualRefresh() {
+      clearBanner();
+      lastUpdatedEl.textContent = 'Updating...';
+      await fetchSystemStatus();
+      await fetchIncidents();
+      lastUpdatedEl.textContent = `Updated: ${new Date().toLocaleTimeString()}`;
+    }
+
+    function togglePause() {
+      isPaused = !isPaused;
+      if (isPaused) {
+        btnPauseEl.classList.add('paused');
+        pauseIconEl.textContent = '▶';
+        pauseLabelEl.textContent = 'Resume';
+      } else {
+        btnPauseEl.classList.remove('paused');
+        pauseIconEl.textContent = '⏸';
+        pauseLabelEl.textContent = 'Pause';
+        manualRefresh();
+      }
+    }
+
+    // Initialize Dashboard on Load
+    window.addEventListener('DOMContentLoaded', () => {
+      manualRefresh();
+      refreshTimer = setInterval(refreshCycle, refreshIntervalMs);
+    });
+  </script>
+</body>
+</html>

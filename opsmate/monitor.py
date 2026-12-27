@@ -1,0 +1,205 @@
+"""Monitoring and Incident Detection Engine.
+
+Polls the target service, counts consecutive failures, prevents flapping,
+and opens an incident only after reaching the sustained threshold.
+Does not open duplicate incidents for an ongoing unresolved outage.
+"""
+
+import time
+from typing import Dict, Optional, Tuple
+import uuid
+import httpx
+import psutil
+
+from opsmate.config import config
+from opsmate.db import IncidentRepository
+from opsmate.models import (
+    AuditEntry,
+    Incident,
+    ProposedAction,
+    SystemMetrics,
+    utc_now_iso,
+)
+from opsmate.state_machine import IncidentState
+
+
+def get_system_metrics() -> SystemMetrics:
+    """Collect local host metrics using psutil."""
+    return SystemMetrics(
+        cpu_percent=psutil.cpu_percent(interval=None),
+        memory_percent=psutil.virtual_memory().percent,
+        disk_percent=psutil.disk_usage("/").percent,
+    )
+
+
+class HealthProbeResult:
+    """Represents the outcome of an individual health probe."""
+
+    def __init__(
+        self,
+        healthy: bool,
+        status_code: Optional[int] = None,
+        error: Optional[str] = None,
+        latency_ms: float = 0.0,
+    ):
+        self.healthy = healthy
+        self.status_code = status_code
+        self.error = error
+        self.latency_ms = latency_ms
+
+
+class IncidentDetector:
+    """Monitors service health and triggers incident opening on sustained failures."""
+
+    def __init__(
+        self,
+        repository: Optional[IncidentRepository] = None,
+        threshold: Optional[int] = None,
+        health_url: Optional[str] = None,
+        timeout: Optional[float] = None,
+    ):
+        self.repo = repository or IncidentRepository()
+        self.threshold = threshold or config.consecutive_failures_threshold
+        self.health_url = health_url or config.demo_service_health_url
+        self.timeout = timeout or config.probe_timeout_seconds
+        self.consecutive_failures = 0
+        self.last_error: Optional[str] = None
+
+    def probe(self) -> HealthProbeResult:
+        """Execute a single health probe against the target URL."""
+        start = time.perf_counter()
+        try:
+            with httpx.Client(timeout=self.timeout) as client:
+                resp = client.get(self.health_url)
+                elapsed = (time.perf_counter() - start) * 1000
+                if resp.status_code == 200:
+                    return HealthProbeResult(
+                        healthy=True,
+                        status_code=resp.status_code,
+                        latency_ms=elapsed,
+                    )
+                else:
+                    return HealthProbeResult(
+                        healthy=False,
+                        status_code=resp.status_code,
+                        error=f"HTTP status {resp.status_code}",
+                        latency_ms=elapsed,
+                    )
+        except Exception as e:
+            elapsed = (time.perf_counter() - start) * 1000
+            return HealthProbeResult(
+                healthy=False,
+                error=f"{type(e).__name__}: {str(e)}",
+                latency_ms=elapsed,
+            )
+
+    def check_and_detect(self) -> Optional[Incident]:
+        """Perform a single check cycle and open/triage an incident if threshold reached.
+
+        Returns the newly created Incident if one was opened, else None.
+        """
+        result = self.probe()
+
+        if result.healthy:
+            # Recovery / Healthy heartbeat: reset streak
+            self.consecutive_failures = 0
+            self.last_error = None
+            return None
+
+        # Failure recorded
+        self.consecutive_failures += 1
+        self.last_error = result.error or "Unknown failure"
+
+        # Check if threshold reached
+        if self.consecutive_failures >= self.threshold:
+            # Check if there is already an active incident to avoid duplicates
+            existing = self.repo.get_active_incident_for_service(
+                config.demo_service_name
+            )
+            if existing:
+                # An incident is already in progress for this ongoing outage
+                return None
+
+            # Open a new incident!
+            incident_id = f"inc-{uuid.uuid4().hex[:8]}"
+            incident = Incident(
+                id=incident_id,
+                service_name=config.demo_service_name,
+                state=IncidentState.OPEN,
+                failure_count=self.consecutive_failures,
+                error_details=self.last_error,
+            )
+            self.repo.create_incident(incident)
+
+            # Audit detection
+            self.repo.append_audit_log(
+                AuditEntry(
+                    incident_id=incident.id,
+                    event_type="INCIDENT_DETECTED",
+                    actor="system:detector",
+                    details={
+                        "consecutive_failures": self.consecutive_failures,
+                        "error_details": self.last_error,
+                        "threshold": self.threshold,
+                    },
+                )
+            )
+
+            # Deterministic Triage Rule: Propose restart_demo_service
+            proposal = ProposedAction(
+                action_id="restart_demo_service",
+                target=config.demo_service_name,
+                reason=(
+                    f"Target '{config.demo_service_name}' failed {self.consecutive_failures} "
+                    f"consecutive health probes with error: {self.last_error}"
+                ),
+                parameters={"port": config.demo_service_port},
+            )
+
+            # Transition to ACTION_PROPOSED
+            incident = self.repo.transition_state(
+                incident.id,
+                IncidentState.ACTION_PROPOSED,
+                proposed_action=proposal,
+            )
+
+            # Audit proposal
+            self.repo.append_audit_log(
+                AuditEntry(
+                    incident_id=incident.id,
+                    event_type="ACTION_PROPOSED",
+                    actor="system:triage",
+                    details=proposal.model_dump(),
+                )
+            )
+
+            return incident
+
+        return None
+
+
+def run_monitor_loop(interval: Optional[float] = None, stop_event=None):
+    """Run continuous monitoring loop."""
+    check_interval = interval or config.check_interval_seconds
+    detector = IncidentDetector()
+    print(
+        f"[monitor] Starting health checker for {detector.health_url} (Interval: {check_interval}s, Threshold: {detector.threshold})"
+    )
+
+    while True:
+        if stop_event and stop_event.is_set():
+            break
+        try:
+            opened = detector.check_and_detect()
+            if opened:
+                print(
+                    f"[monitor] Opened incident {opened.id} (Proposed: {opened.proposed_action.action_id})"  # type: ignore
+                )
+        except Exception as e:
+            print(f"[monitor] Error in check cycle: {e}")
+
+        time.sleep(check_interval)
+
+
+if __name__ == "__main__":
+    run_monitor_loop()

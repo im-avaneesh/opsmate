@@ -1,0 +1,250 @@
+"""OpsMate Control Plane API.
+
+Provides REST endpoints for incident management, human approval workflows,
+audit trail retrieval, and system status inspection.
+"""
+
+from contextlib import asynccontextmanager
+from pathlib import Path
+import threading
+from typing import Any, Dict, List, Optional
+from fastapi import FastAPI, HTTPException, Query, status
+from fastapi.responses import HTMLResponse, RedirectResponse
+import httpx
+
+from opsmate.config import config
+from opsmate.db import IncidentRepository
+from opsmate.executor import ActionExecutor
+from opsmate.models import (
+    ApproveRequest,
+    AuditEntry,
+    Incident,
+    RejectRequest,
+    StatusResponse,
+    utc_now_iso,
+)
+from opsmate.monitor import IncidentDetector, get_system_metrics, run_monitor_loop
+from opsmate.state_machine import IncidentState, InvalidStateTransitionError
+
+# Module-level instances
+repository = IncidentRepository()
+executor = ActionExecutor(repository=repository)
+monitor_stop_event = threading.Event()
+monitor_thread: Optional[threading.Thread] = None
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Start background monitoring thread on API startup and stop on shutdown."""
+    global monitor_thread
+    monitor_stop_event.clear()
+    monitor_thread = threading.Thread(
+        target=run_monitor_loop,
+        args=(config.check_interval_seconds, monitor_stop_event),
+        daemon=True,
+    )
+    monitor_thread.start()
+    yield
+    # Shutdown
+    monitor_stop_event.set()
+    if monitor_thread and monitor_thread.is_alive():
+        monitor_thread.join(timeout=2.0)
+
+
+app = FastAPI(
+    title="OpsMate Control Plane API",
+    version="0.1.0",
+    description="Deterministic AIOps incident mitigation & policy enforcement API",
+    lifespan=lifespan,
+)
+
+
+STATIC_DIR = Path(__file__).parent / "static"
+DASHBOARD_FILE = STATIC_DIR / "index.html"
+
+
+@app.get("/", include_in_schema=False)
+def root_redirect():
+    """Redirect root access to the operational dashboard."""
+    return RedirectResponse(url="/dashboard")
+
+
+@app.get("/dashboard", response_class=HTMLResponse)
+def get_dashboard():
+    """Serve the OpsMate single-page operational dashboard."""
+    if not DASHBOARD_FILE.exists():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Dashboard frontend file not found.",
+        )
+    return HTMLResponse(content=DASHBOARD_FILE.read_text(encoding="utf-8"))
+
+
+@app.get("/health")
+def api_health():
+    """OpsMate API health status."""
+    return {"status": "ok", "service": "opsmate_api", "timestamp": utc_now_iso()}
+
+
+@app.get("/status", response_model=StatusResponse)
+def system_status():
+    """System status including demo service reachability and host metrics."""
+    detector = IncidentDetector(repository=repository)
+    probe_result = detector.probe()
+
+    active_incident = repository.get_active_incident_for_service(
+        config.demo_service_name
+    )
+    all_incidents = repository.list_incidents()
+
+    demo_health_info = {
+        "healthy": probe_result.healthy,
+        "status_code": probe_result.status_code,
+        "error": probe_result.error,
+        "latency_ms": round(probe_result.latency_ms, 2),
+    }
+
+    return StatusResponse(
+        opsmate_status="operational",
+        monitored_service=config.demo_service_name,
+        demo_service_health=demo_health_info,
+        active_incidents_count=1 if active_incident else 0,
+        host_metrics=get_system_metrics(),
+    )
+
+
+@app.get("/incidents", response_model=List[Incident])
+def list_incidents(
+    state: Optional[IncidentState] = Query(
+        None, description="Filter incidents by state"
+    ),
+):
+    """List all incidents ordered by creation time (descending)."""
+    return repository.list_incidents(state=state)
+
+
+@app.get("/incidents/{incident_id}")
+def get_incident(incident_id: str):
+    """Retrieve an incident along with its full audit trail."""
+    incident = repository.get_incident(incident_id)
+    if not incident:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Incident {incident_id} not found",
+        )
+    audit_trail = repository.get_audit_trail(incident_id)
+    return {
+        "incident": incident,
+        "audit_trail": audit_trail,
+    }
+
+
+@app.post("/incidents/{incident_id}/approve")
+def approve_incident(incident_id: str, request: ApproveRequest):
+    """Approve a proposed remediation action and trigger execution & verification."""
+    incident = repository.get_incident(incident_id)
+    if not incident:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Incident {incident_id} not found",
+        )
+
+    if incident.state != IncidentState.ACTION_PROPOSED:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Cannot approve incident in state '{incident.state.value}'. "
+                f"Only incidents in '{IncidentState.ACTION_PROPOSED.value}' can be approved."
+            ),
+        )
+
+    # Transition to APPROVED
+    approved_at = utc_now_iso()
+    try:
+        incident = repository.transition_state(
+            incident.id,
+            IncidentState.APPROVED,
+            approved_by=request.approved_by,
+            approved_at=approved_at,
+        )
+    except InvalidStateTransitionError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)
+        )
+
+    # Append to audit log
+    repository.append_audit_log(
+        AuditEntry(
+            incident_id=incident.id,
+            event_type="ACTION_APPROVED",
+            actor=request.approved_by,
+            details={
+                "notes": request.notes,
+                "action_id": incident.proposed_action.action_id,  # type: ignore
+                "target": incident.proposed_action.target,  # type: ignore
+            },
+        )
+    )
+
+    # Trigger policy evaluation, execution, and verification
+    updated_incident = executor.execute_and_verify(incident.id)
+    audit_trail = repository.get_audit_trail(incident.id)
+
+    return {
+        "message": f"Incident {incident.id} approved and processed",
+        "incident": updated_incident,
+        "audit_trail": audit_trail,
+    }
+
+
+@app.post("/incidents/{incident_id}/reject")
+def reject_incident(incident_id: str, request: RejectRequest):
+    """Reject a proposed remediation action. Closes incident as REJECTED without executing anything."""
+    incident = repository.get_incident(incident_id)
+    if not incident:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Incident {incident_id} not found",
+        )
+
+    if incident.state != IncidentState.ACTION_PROPOSED:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Cannot reject incident in state '{incident.state.value}'. "
+                f"Only incidents in '{IncidentState.ACTION_PROPOSED.value}' can be rejected."
+            ),
+        )
+
+    # Transition to REJECTED
+    try:
+        incident = repository.transition_state(
+            incident.id,
+            IncidentState.REJECTED,
+        )
+    except InvalidStateTransitionError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)
+        )
+
+    # Record rejection in audit log
+    repository.append_audit_log(
+        AuditEntry(
+            incident_id=incident.id,
+            event_type="ACTION_REJECTED",
+            actor=request.rejected_by,
+            details={
+                "reason": request.reason,
+                "proposed_action": incident.proposed_action.model_dump()  # type: ignore
+                if incident.proposed_action
+                else None,
+            },
+        )
+    )
+
+    audit_trail = repository.get_audit_trail(incident.id)
+    return {
+        "message": f"Incident {incident.id} rejected and closed",
+        "incident": incident,
+        "audit_trail": audit_trail,
+    }

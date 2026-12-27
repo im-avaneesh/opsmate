@@ -1,0 +1,1 @@
+"""OpsMate package."""
