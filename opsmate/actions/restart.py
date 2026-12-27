@@ -95,9 +95,21 @@ def stop_demo_service(
 
     try:
         proc = psutil.Process(pid)
-    except psutil.NoSuchProcess:
-        target_pid_file.unlink(missing_ok=True)
+        status = proc.status()
+    except (psutil.NoSuchProcess, psutil.ZombieProcess):
+        try:
+            target_pid_file.unlink(missing_ok=True)
+        except OSError:
+            pass
         return {"stopped": True, "reason": f"PID {pid} already dead"}
+
+    if status == psutil.STATUS_ZOMBIE:
+        # Unreaped crashed child: cannot be signaled and is already dead.
+        try:
+            target_pid_file.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return {"stopped": True, "reason": f"PID {pid} is a zombie (already exited)"}
 
     # Strict Safety Check: Verify this PID actually belongs to opsmate.demo_service
     if not is_demo_service_process(proc):

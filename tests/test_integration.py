@@ -14,7 +14,10 @@ Tests the complete vertical slice with actual OS processes:
 11. Teardown ensures ZERO orphaned processes remain
 """
 
+import os
 from pathlib import Path
+import subprocess
+import sys
 import time
 import httpx
 import psutil
@@ -186,3 +189,88 @@ def test_full_lifecycle_real_subprocess(tmp_path: Path, monkeypatch: pytest.Monk
             assert not psutil.pid_exists(initial_pid), f"Orphaned initial PID {initial_pid}"
         if new_pid:
             assert not psutil.pid_exists(new_pid), f"Orphaned new PID {new_pid}"
+
+
+def _wait_until_exited_or_zombie(pid: int, timeout: float = 3.0) -> None:
+    """Wait until a crashed process either disappears or becomes a zombie."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if not psutil.pid_exists(pid):
+            return
+        try:
+            if psutil.Process(pid).status() == psutil.STATUS_ZOMBIE:
+                return
+        except (psutil.NoSuchProcess, psutil.ZombieProcess):
+            return
+        time.sleep(0.05)
+
+
+def test_second_crash_can_be_recovered(tmp_path: Path):
+    """Starting the first service from a separate short-lived process:
+    1. First crash is reaped by PID 1 -> first recovery succeeds.
+    2. Second crash stays a zombie under OpsMate -> second recovery must still succeed.
+    """
+    port = find_free_port()
+    pid_file = tmp_path / "zombie_demo_service.pid"
+    health_url = f"http://127.0.0.1:{port}/health"
+    break_exit_url = f"http://127.0.0.1:{port}/break/exit"
+
+    pids: list[int] = []
+    try:
+        # Start the first service from a separate short-lived process (like make start)
+        subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                (
+                    "from pathlib import Path; "
+                    "from opsmate.actions.restart import start_demo_service; "
+                    f"start_demo_service(port={port}, pid_file=Path({str(pid_file)!r}))"
+                ),
+            ],
+            check=True,
+            env=os.environ.copy(),
+        )
+        assert wait_for_health(health_url), "Initial demo service failed to start healthy"
+        pid_1 = int(pid_file.read_text(encoding="utf-8").strip())
+        pids.append(pid_1)
+
+        # First crash
+        with httpx.Client(timeout=1.0) as client:
+            assert client.post(break_exit_url).status_code == 200
+        _wait_until_exited_or_zombie(pid_1)
+
+        # First recovery should pass
+        res1 = restart_demo_service(target="demo_service", pid_file=pid_file, port=port)
+        assert res1.success is True
+        assert wait_for_health(health_url), "First recovery failed to become healthy"
+        pid_2 = int(pid_file.read_text(encoding="utf-8").strip())
+        assert pid_2 != pid_1
+        pids.append(pid_2)
+
+        # Second crash (pid_2 is a direct child of this process, so it becomes a zombie)
+        with httpx.Client(timeout=1.0) as client:
+            assert client.post(break_exit_url).status_code == 200
+        _wait_until_exited_or_zombie(pid_2)
+
+        # Second recovery must handle the zombie PID and succeed
+        res2 = restart_demo_service(target="demo_service", pid_file=pid_file, port=port)
+        assert res2.success is True
+        assert wait_for_health(health_url), "Second recovery failed to become healthy"
+        pid_3 = int(pid_file.read_text(encoding="utf-8").strip())
+        assert pid_3 != pid_2
+        pids.append(pid_3)
+    finally:
+        try:
+            stop_demo_service(pid_file=pid_file)
+        except Exception:
+            pass
+        for pid in pids:
+            try:
+                if psutil.pid_exists(pid):
+                    p = psutil.Process(pid)
+                    if p.status() != psutil.STATUS_ZOMBIE and is_demo_service_process(p):
+                        p.kill()
+                        p.wait(timeout=1.0)
+            except (psutil.NoSuchProcess, psutil.ZombieProcess, psutil.TimeoutExpired):
+                pass
