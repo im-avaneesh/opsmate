@@ -1,7 +1,7 @@
 """Database layer for OpsMate using standard library sqlite3.
 
 Implements Write-Ahead Logging (WAL) for concurrency, foreign key enforcement,
-and transactional state transitions with immutable audit logging.
+and transactional state transitions with append-only audit logging.
 """
 
 import json
@@ -315,7 +315,7 @@ class IncidentRepository:
             conn.close()
 
     def append_audit_log(self, entry: AuditEntry) -> AuditEntry:
-        """Append an immutable audit entry."""
+        """Append an entry to the audit_log table."""
         conn = get_connection(self.db_path)
         try:
             conn.execute("BEGIN IMMEDIATE;")

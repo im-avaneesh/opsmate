@@ -1,186 +1,127 @@
 # OpsMate
 
-> **Local-First AIOps Prototype**  
-> *Monitor → Detect → Investigate → Propose → Approve → Execute → Verify → Audit*  
-> **Core Architectural Principle:** The LLM proposes; a deterministic policy engine decides. The LLM never has shell access and never executes arbitrary commands.
+> Local-first, rule-based incident detection and recovery prototype.  
+> Flow: *Monitor → Detect → Propose (rule-based) → Approve → Execute → Verify → Audit*
+
+OpsMate monitors a single controlled local web service (`demo_service` on `127.0.0.1:8001`), opens an incident after consecutive failed health probes, proposes the allowlisted `restart_demo_service` action using a fixed rule, waits for explicit human approval, checks a deterministic policy engine, restarts the verified process, verifies `/health`, and records every step in an append-only SQLite `audit_log`.
 
 ---
 
 ## 1. Prerequisites & Stack
 
 - **OS:** macOS (Apple Silicon / Intel) or Linux
-- **Python:** 3.10+ (Tested on Python 3.11.17)
-- **Core Dependencies:** FastAPI, Uvicorn, SQLite3 (stdlib WAL mode), psutil, httpx, pytest, pydantic.
-- **Safety Boundary:** All services bind strictly to `127.0.0.1`. No arbitrary shell commands, no `shell=True`, no dynamic command strings.
+- **Python:** 3.10+ (CI runs Python 3.11; tested locally on Python 3.11.17)
+- **Dependencies:** FastAPI, Uvicorn, Pydantic, psutil, httpx, pytest (pinned in [`requirements.txt`](requirements.txt))
+- **Storage:** Standard-library `sqlite3` in WAL mode (`data/opsmate.db`)
+- **UI:** Single-page HTML/CSS/vanilla JS dashboard served at `GET /dashboard` (no build step)
 
 ---
 
-## 2. Quick Setup
+## 2. Setup & Tests
 
 ```bash
-# 1. Create virtual environment and install pinned dependencies
+# Create virtual environment and install pinned dependencies
 make setup
 # Or manually:
-# /opt/homebrew/bin/python3.11 -m venv .venv
+# python3.11 -m venv .venv
 # .venv/bin/pip install -r requirements.txt
 
-# 2. Run the automated test suite (23 tests covering all safety & lifecycle rules)
+# Run the automated test suite (isolated temp DB, PID file, fault flag, and free port)
 make test
 ```
 
+Running `make test` does not create or modify `data/opsmate.db`.
+
 ---
 
-## 3. How to Demo Milestone 1 (Step-by-Step)
+## 3. Running & Demoing OpsMate
 
-This demo demonstrates the full vertical slice:
-`Demo service broken → OpsMate detects it → Incident opened → Action proposed → Human approves → Policy engine verifies → Restart executes → Health verified → Incident RESOLVED → Audit log complete`.
-
-### Step 1: Start the Environment
-In your terminal, start the demo service and OpsMate control plane:
-
+### Step 1: Start the environment
 ```bash
 make start
 ```
-*Output:*
-- Controlled Demo Service starts on `http://127.0.0.1:8001` (PID recorded in `data/demo_service.pid`).
-- OpsMate API starts on `http://127.0.0.1:8000`.
-- Background monitoring thread begins polling `GET http://127.0.0.1:8001/health`.
+This starts:
+- Demo Service on `http://127.0.0.1:8001` (`data/demo_service.pid`)
+- OpsMate Control Plane API and background monitor on `http://127.0.0.1:8000` (`data/opsmate_api.pid`)
+- Web dashboard on `http://127.0.0.1:8000/dashboard` (`make dashboard` opens it on macOS)
 
-### Step 2: Break the Demo Service
-Simulate an outage by forcing the service to return HTTP 503 (or use `make break-exit` for process crash):
-
+### Step 2: Successful recovery (transient HTTP 503 or process crash)
 ```bash
-make break-error
+make break-error      # HTTP 503 (or use: make break-exit for abrupt process exit)
+# Wait ~6s for 3 consecutive failed probes (2s interval)
+make incidents        # Shows an incident in ACTION_PROPOSED
+make approve          # Approves via POST /incidents/{id}/approve (or click Approve in /dashboard)
 ```
+On approval, OpsMate synchronously evaluates the policy engine, restarts the verified demo service process, waits the `1.5s` grace period, and polls `GET /health` up to 4 times (`1.0s` apart). The first HTTP `200` marks the incident `RESOLVED`.
 
-Check the health probe directly:
+### Step 3: Failed recovery (persistent fault)
 ```bash
-curl -i http://127.0.0.1:8001/health
-# Returns: HTTP/1.1 503 Service Unavailable
+make reset
+make start
+make break-persistent # Writes data/demo_service_fault.flag so fault survives restart
+# Wait ~6s for 3 consecutive failed probes
+make incidents        # Shows an incident in ACTION_PROPOSED
+make approve          # Restart runs, verification gets 503 x4 -> FAILED (never RESOLVED, no auto-retry)
 ```
 
-### Step 3: Observe Incident Detection & Action Proposal
-Wait ~6 seconds (3 consecutive failure probes spaced at 2s intervals):
-
-```bash
-make incidents
-```
-*Output:* You will see an open incident in state `ACTION_PROPOSED`:
-```json
-[
-  {
-    "id": "inc-a1b2c3d4",
-    "service_name": "demo_service",
-    "state": "ACTION_PROPOSED",
-    "failure_count": 3,
-    "error_details": "HTTP status 503",
-    "proposed_action": {
-      "action_id": "restart_demo_service",
-      "target": "demo_service",
-      "reason": "Target 'demo_service' failed 3 consecutive health probes..."
-    },
-    "approved_by": null,
-    "execution_result": null
-  }
-]
-```
-Notice: **Nothing executes automatically.** The system is paused awaiting human approval.
-
-### Step 4: Grant Human Approval
-Approve the remediation action via the API:
-
-```bash
-make approve
-```
-
-*What happens under the hood in seconds:*
-1. State machine transitions incident to `APPROVED` with `approved_by: "human:operator"`.
-2. Deterministic **Policy Engine** evaluates the proposal:
-   - Validates `restart_demo_service` is in the hardcoded allowlist.
-   - Validates target matches `demo_service`.
-   - Validates human approval is present.
-   - Validates single-execution invariant.
-3. State transitions to `EXECUTING`.
-4. Executor inspects PID in `data/demo_service.pid`, confirms process belongs to `opsmate.demo_service`, terminates it, and spawns a fresh demo service subprocess.
-5. State transitions to `VERIFYING`.
-6. Executor polls `GET http://127.0.0.1:8001/health` with retries.
-7. Service responds 200 OK! State transitions to `RESOLVED`.
-8. Complete audit record written to `audit_log`.
-
-### Step 5: Verify the Audit Trail
-Inspect the complete incident audit trail via the REST API:
-
-```bash
-curl -s http://127.0.0.1:8000/incidents | python3 -m json.tool
-```
-
-You will see:
-- State: `RESOLVED`
-- `execution_result.success: true` (with new PID)
-- `verification_result.verified_healthy: true`
-
-To see the detailed chronological audit trail:
+### Step 4: Inspect an audit trail
 ```bash
 curl -s http://127.0.0.1:8000/incidents/<INCIDENT_ID> | python3 -m json.tool
 ```
 
-The audit trail includes:
-1. `INCIDENT_DETECTED` (Actor: `system:detector`)
-2. `ACTION_PROPOSED` (Actor: `system:triage`)
-3. `ACTION_APPROVED` (Actor: `human:operator`)
-4. `POLICY_EVALUATED` (Actor: `system:policy`, Decision: `ALLOW`)
-5. `EXECUTION_STARTED` (Actor: `system:executor`)
-6. `EXECUTION_COMPLETED` (Actor: `system:executor`)
-7. `VERIFICATION_PASSED` (Actor: `system:executor`)
-8. `INCIDENT_RESOLVED` (Actor: `system:executor`)
-
-### Step 6: Clean Reset
-When finished with the demo, tear down all processes and reset:
-
+### Step 5: Stop and clean up
 ```bash
 make reset
 ```
-This stops the API server, verifies demo service termination, removes PID files, and clears runtime databases.
+Stops the API and verified demo service processes and deletes runtime files in `data/` and `logs/`.
 
 ---
 
-## 4. Demonstrating Both Recovery Outcomes (Success & Failure)
+## 4. Configuration
 
-OpsMate supports live demonstration of both the happy path and the failed recovery path.
+Defaults are read from environment variables at import time in [`opsmate/config.py`](opsmate/config.py) (see [`.env.example`](.env.example)):
 
-### Scenario A: Successful Recovery Path (Transient Failure)
-```bash
-make reset
-make start
-make break-error       # Triggers transient 503 error
-# Wait ~6 seconds for 3 consecutive failure probes
-make incidents         # Shows incident in ACTION_PROPOSED
-make approve           # Policy check -> restart -> verification passes -> RESOLVED
-make reset             # Clean teardown
-```
-
-### Scenario B: Failed Recovery Path (Persistent Outage)
-If a service has a persistent fault (e.g. invalid config or missing database) so that restarting does not fix it:
-```bash
-make reset
-make start
-make break-persistent  # Sets persistent fault flag that survives restart
-# Wait ~6 seconds for 3 consecutive failure probes
-make incidents         # Shows incident in ACTION_PROPOSED
-make approve           # Policy check -> restart -> verification FAILS -> FAILED
-# Notice: Incident transitions strictly to FAILED (never RESOLVED), no auto-retry loop!
-curl -s http://127.0.0.1:8000/incidents | python3 -m json.tool
-make reset             # Clean teardown
-```
+| Variable | Default | Purpose |
+| :--- | :--- | :--- |
+| `OPSMATE_API_HOST` | `127.0.0.1` | OpsMate API bind address |
+| `OPSMATE_API_PORT` | `8000` | OpsMate API port |
+| `OPSMATE_DB_PATH` | `data/opsmate.db` | SQLite database path |
+| `DEMO_SERVICE_HOST` | `127.0.0.1` | Demo service bind address |
+| `DEMO_SERVICE_PORT` | `8001` | Demo service port |
+| `DEMO_SERVICE_PID_FILE` | `data/demo_service.pid` | Demo service PID file path |
+| `DEMO_SERVICE_FAULT_FILE` | `data/demo_service_fault.flag` | Persistent fault marker path |
+| `CHECK_INTERVAL_SECONDS` | `2.0` | Monitor sleep between probes |
+| `PROBE_TIMEOUT_SECONDS` | `1.0` | HTTP health probe timeout |
+| `CONSECUTIVE_FAILURES_THRESHOLD` | `3` | Consecutive failures to open an incident |
+| `RESTART_GRACE_PERIOD_SECONDS` | `1.5` | Wait after restart before verification probes |
+| `VERIFY_RETRIES` | `4` | Maximum verification probes |
+| `VERIFY_INTERVAL_SECONDS` | `1.0` | Sleep between failed verification probes |
 
 ---
 
-## 5. Project Documentation Directory
+## 5. Timing Measurements
 
-- [`PRD.md`](PRD.md): Product requirements document.
-- [`Architecture.md`](Architecture.md) / [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): System architecture, components, SQLite WAL schema, state machine diagrams.
-- [`Rules.md`](Rules.md) / [`docs/SAFETY.md`](docs/SAFETY.md): Threat model, allowlisted action design, PID safety checks, security rules.
-- [`Phases.md`](Phases.md) / [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md): Milestone roadmap and status tracker.
-- [`Design.md`](Design.md): Design patterns, structural decisions, and trade-offs.
-- [`Memory.md`](Memory.md): Project memory, execution verification logs, and active constraints.
-- [`docs/LEARNING.md`](docs/LEARNING.md): Conceptual guide and interview prep primer for AI Infrastructure / SRE roles.
+`make measure` runs [`scripts/measure.py`](scripts/measure.py) using temporary files, free localhost ports, the real FastAPI server and background monitor loop, and HTTP approvals (auto-approved for measurement only). Each fault type runs `n=20` trials with default settings, waiting for a healthy probe plus a random `0–2s` delay before injecting the fault.
+
+Timings depend mainly on the `2s` probe interval, `3`-failure threshold, and `1.5s` grace period.
+
+_MEASUREMENT_OUTPUT_PLACEHOLDER_
+
+---
+
+## 6. Known Limitations
+
+- **One demo service:** Only a single hardcoded target (`demo_service`) and a single allowlisted action (`restart_demo_service`) exist.
+- **Display-only host metrics:** CPU, memory, and disk usage from `psutil` are shown in `GET /status` and the dashboard only; they are not used for incident detection.
+- **No authentication on approval:** `POST /incidents/{id}/approve`, `POST /incidents/{id}/reject`, and `/dashboard` accept unauthenticated local requests. Do not expose OpsMate publicly.
+- **Blocking approval request:** `POST /incidents/{id}/approve` runs policy evaluation, restart, the grace-period sleep, and verification probes synchronously before returning.
+- **Single-process execution lock:** `_EXECUTION_LOCK` is an in-memory `threading.Lock`, so it only coordinates within one OpsMate process. Run only one OpsMate instance.
+- **Self-recovery leaves pending incidents open:** An incident already in `ACTION_PROPOSED` stays open awaiting approval or rejection even if the demo service becomes healthy again on its own.
+
+---
+
+## 7. Documentation
+
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): Components, schema, state machine, API endpoints, and design trade-offs.
+- [`docs/SAFETY.md`](docs/SAFETY.md): Threat model, safety rules mapped to real tests (and uncovered gaps), and local isolation boundaries.
+- [`docs/LEARNING.md`](docs/LEARNING.md): Plain-language explanations of the concepts used in OpsMate.

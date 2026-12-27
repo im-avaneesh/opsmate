@@ -86,7 +86,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="OpsMate Control Plane API",
     version="0.1.0",
-    description="Deterministic AIOps incident mitigation & policy enforcement API",
+    description="Rule-based local incident mitigation & policy enforcement API",
     lifespan=lifespan,
 )
 

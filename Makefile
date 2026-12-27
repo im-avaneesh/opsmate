@@ -1,7 +1,7 @@
-.PHONY: help setup test start dashboard break-error break-persistent break-exit incidents approve reset
+.PHONY: help setup test start dashboard break-error break-persistent break-exit incidents approve measure reset
 
 help:
-	@echo "OpsMate Milestone 1 Commands:"
+	@echo "OpsMate Commands:"
 	@echo "  make setup            Initialize virtual environment & install requirements"
 	@echo "  make test             Run full pytest test suite"
 	@echo "  make start            Start Demo Service and OpsMate Control API"
@@ -11,6 +11,7 @@ help:
 	@echo "  make break-exit       Simulate abrupt process crash on Demo Service"
 	@echo "  make incidents        List all incidents via OpsMate API"
 	@echo "  make approve          Approve the pending remediation action"
+	@echo "  make measure          Measure fault-to-incident and approval-to-resolved timings"
 	@echo "  make reset            Stop all processes and clear local database"
 
 setup:
@@ -41,6 +42,9 @@ incidents:
 
 approve:
 	./scripts/approve_incident.sh
+
+measure:
+	.venv/bin/python scripts/measure.py
 
 reset:
 	./scripts/reset.sh

@@ -18,7 +18,7 @@ def utc_now_iso() -> str:
 class ProposedAction(BaseModel):
     """Structured remediation action proposal.
 
-    Designed so future LLM agents in Milestone 2 can produce the exact same schema.
+    Produced by the rule-based detector so proposals are validated against a fixed schema.
     """
 
     action_id: str = Field(
@@ -80,7 +80,7 @@ class VerificationResult(BaseModel):
 
 
 class AuditEntry(BaseModel):
-    """Immutable entry in the append-only audit trail."""
+    """Entry in the append-only audit trail."""
 
     id: Optional[int] = None
     incident_id: str

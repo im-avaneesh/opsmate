@@ -1,6 +1,6 @@
 """Deterministic Policy Engine for OpsMate.
 
-The LLM proposes; the Policy Engine decides.
+A rule-based detector proposes actions; the Policy Engine decides.
 Deterministically validates proposals against strict safety invariants:
 1. Action ID must be in the predefined allowlist.
 2. Target must strictly match the permitted service.

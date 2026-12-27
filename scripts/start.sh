@@ -6,7 +6,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
 echo "=================================================="
-echo " Starting OpsMate Environment (Milestone 1)      "
+echo " Starting OpsMate Environment                    "
 echo "=================================================="
 
 # Ensure virtualenv exists
