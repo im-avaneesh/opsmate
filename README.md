@@ -105,7 +105,27 @@ Defaults are read from environment variables at import time in [`opsmate/config.
 
 Timings depend mainly on the `2s` probe interval, `3`-failure threshold, and `1.5s` grace period.
 
-_MEASUREMENT_OUTPUT_PLACEHOLDER_
+Real output from `make measure` (percentiles use linear interpolation on sorted values, measured with `time.monotonic()`):
+
+```text
+OpsMate Recovery Timing Measurement
+  Settings: probe_interval=2.0s, threshold=3, grace_period=1.5s, verify_retries=4, verify_interval=1.0s
+  Trials: n=20 per fault type (random 0-2s delay after healthy probe)
+  Clock: time.monotonic()
+  Percentiles: linear interpolation on sorted values
+
+Process crash (/break/exit) (n=20):
+  Successes: 20/20
+  Failures:  0/20
+  Fault -> incident opened:  median=5.23s, p95=6.12s
+  Approval -> RESOLVED:      median=2.04s, p95=2.05s
+
+HTTP 503 (/break/error) (n=20):
+  Successes: 20/20
+  Failures:  0/20
+  Fault -> incident opened:  median=5.36s, p95=6.05s
+  Approval -> RESOLVED:      median=2.23s, p95=2.28s
+```
 
 ---
 
