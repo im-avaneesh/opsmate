@@ -66,7 +66,6 @@ flowchart TD
 
 ```text
 Ops mate/
-├── .env.example              # Template configuration variables
 ├── .github/workflows/
 │   └── tests.yml             # GitHub Actions pytest workflow (Python 3.11)
 ├── .gitignore                # Git exclusions (venv, db, pid, logs, .env)
@@ -76,7 +75,8 @@ Ops mate/
 ├── docs/
 │   ├── ARCHITECTURE.md       # Components, schema, state machine, API, trade-offs
 │   ├── SAFETY.md             # Threat model and safety enforcement mapped to tests
-│   └── LEARNING.md           # Plain-language explanations of core concepts
+│   ├── LEARNING.md           # Plain-language explanations of core concepts
+│   └── images/               # Dashboard screenshots used in the README
 ├── opsmate/
 │   ├── __init__.py
 │   ├── config.py             # Config dataclass loaded from env vars at import time
