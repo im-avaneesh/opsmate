@@ -1069,7 +1069,7 @@
         <div class="detail-section">
           <div class="section-title">
             <span>Proposed Remediation (Deterministic Triage)</span>
-            <span class="badge badge-action_proposed">Awaiting Decision</span>
+            ${incident.state === 'ACTION_PROPOSED' ? '<span class="badge badge-action_proposed">Awaiting Decision</span>' : ''}
           </div>
           <div class="data-grid">
             <div class="data-item">
