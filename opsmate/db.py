@@ -90,6 +90,24 @@ def init_db(db_path: Optional[Path] = None) -> None:
             ON audit_log (incident_id, id);
             """
         )
+        conn.execute(
+            """
+            CREATE TRIGGER IF NOT EXISTS trg_audit_log_no_update
+            BEFORE UPDATE ON audit_log
+            BEGIN
+                SELECT RAISE(ABORT, 'audit_log is append-only');
+            END;
+            """
+        )
+        conn.execute(
+            """
+            CREATE TRIGGER IF NOT EXISTS trg_audit_log_no_delete
+            BEFORE DELETE ON audit_log
+            BEGIN
+                SELECT RAISE(ABORT, 'audit_log is append-only');
+            END;
+            """
+        )
         conn.execute("COMMIT;")
     except Exception:
         conn.execute("ROLLBACK;")
@@ -219,6 +237,27 @@ class IncidentRepository:
         finally:
             conn.close()
 
+    def get_latest_incident_for_service(
+        self, service_name: str
+    ) -> Optional[Incident]:
+        """Return the most recently created incident for a service, regardless of state."""
+        conn = get_connection(self.db_path)
+        try:
+            cursor = conn.execute(
+                """
+                SELECT * FROM incidents
+                WHERE service_name = ?
+                ORDER BY created_at DESC LIMIT 1
+                """,
+                (service_name,),
+            )
+            row = cursor.fetchone()
+            if not row:
+                return None
+            return _row_to_incident(row)
+        finally:
+            conn.close()
+
     def list_incidents(
         self, state: Optional[IncidentState] = None
     ) -> List[Incident]:
@@ -267,19 +306,19 @@ class IncidentRepository:
             now = utc_now_iso()
             p_action_str = (
                 proposed_action.model_dump_json()
-                if proposed_action
+                if proposed_action is not None
                 else row["proposed_action"]
             )
-            app_by = approved_by if approved_by else row["approved_by"]
-            app_at = approved_at if approved_at else row["approved_at"]
+            app_by = approved_by if approved_by is not None else row["approved_by"]
+            app_at = approved_at if approved_at is not None else row["approved_at"]
             exec_str = (
                 execution_result.model_dump_json()
-                if execution_result
+                if execution_result is not None
                 else row["execution_result"]
             )
             verif_str = (
                 verification_result.model_dump_json()
-                if verification_result
+                if verification_result is not None
                 else row["verification_result"]
             )
 
@@ -306,8 +345,11 @@ class IncidentRepository:
                     incident_id,
                 ),
             )
+            updated_row = conn.execute(
+                "SELECT * FROM incidents WHERE id = ?", (incident_id,)
+            ).fetchone()
             conn.execute("COMMIT;")
-            return self.get_incident(incident_id)  # type: ignore
+            return _row_to_incident(updated_row)
         except Exception:
             conn.execute("ROLLBACK;")
             raise

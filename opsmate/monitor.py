@@ -5,6 +5,8 @@ and opens an incident only after reaching the sustained threshold.
 Does not open duplicate incidents for an ongoing unresolved outage.
 """
 
+from pathlib import Path
+import threading
 import time
 from typing import Dict, Optional, Tuple
 import uuid
@@ -25,10 +27,11 @@ from opsmate.state_machine import IncidentState
 
 def get_system_metrics() -> SystemMetrics:
     """Collect local host metrics using psutil."""
+    disk_root = Path.cwd().anchor or "/"
     return SystemMetrics(
         cpu_percent=psutil.cpu_percent(interval=None),
         memory_percent=psutil.virtual_memory().percent,
-        disk_percent=psutil.disk_usage("/").percent,
+        disk_percent=psutil.disk_usage(disk_root).percent,
     )
 
 
@@ -41,11 +44,35 @@ class HealthProbeResult:
         status_code: Optional[int] = None,
         error: Optional[str] = None,
         latency_ms: float = 0.0,
+        timestamp: Optional[float] = None,
     ):
         self.healthy = healthy
         self.status_code = status_code
         self.error = error
         self.latency_ms = latency_ms
+        self.timestamp = timestamp if timestamp is not None else time.monotonic()
+
+
+_PROBE_CACHE_LOCK = threading.Lock()
+_LATEST_PROBE_RESULT: Optional[HealthProbeResult] = None
+
+
+def set_latest_probe(result: HealthProbeResult) -> None:
+    """Store the most recent probe result from the background monitor loop."""
+    global _LATEST_PROBE_RESULT
+    with _PROBE_CACHE_LOCK:
+        _LATEST_PROBE_RESULT = result
+
+
+def get_latest_probe(max_age_seconds: float = 10.0) -> Optional[HealthProbeResult]:
+    """Return the cached probe result if it exists and is newer than max_age_seconds."""
+    with _PROBE_CACHE_LOCK:
+        result = _LATEST_PROBE_RESULT
+    if result is None:
+        return None
+    if time.monotonic() - result.timestamp > max_age_seconds:
+        return None
+    return result
 
 
 class IncidentDetector:
@@ -59,12 +86,20 @@ class IncidentDetector:
         timeout: Optional[float] = None,
     ):
         self.repo = repository or IncidentRepository()
-        self.threshold = threshold or config.consecutive_failures_threshold
-        self.health_url = health_url or config.demo_service_health_url
-        self.timeout = timeout or config.probe_timeout_seconds
+        self.threshold = (
+            threshold if threshold is not None else config.consecutive_failures_threshold
+        )
+        self.health_url = (
+            health_url if health_url is not None else config.demo_service_health_url
+        )
+        self.timeout = (
+            timeout if timeout is not None else config.probe_timeout_seconds
+        )
         self.consecutive_failures = 0
         self.last_error: Optional[str] = None
         self._last_incident_id: Optional[str] = None
+        self._has_seen_healthy = False
+        self._self_recovery_logged: set[str] = set()
 
     def probe(self) -> HealthProbeResult:
         """Execute a single health probe against the target URL."""
@@ -100,17 +135,52 @@ class IncidentDetector:
         Returns the newly created Incident if one was opened, else None.
         """
         result = self.probe()
+        set_latest_probe(result)
 
         if result.healthy:
+            # Notify operators via audit log if an ACTION_PROPOSED incident self-recovered
+            active = self.repo.get_active_incident_for_service(
+                config.demo_service_name
+            )
+            if (
+                active is not None
+                and active.state == IncidentState.ACTION_PROPOSED
+                and active.id not in self._self_recovery_logged
+            ):
+                self.repo.append_audit_log(
+                    AuditEntry(
+                        incident_id=active.id,
+                        event_type="SERVICE_SELF_RECOVERED",
+                        actor="system:detector",
+                        details={
+                            "note": "Target returned HTTP 200 while awaiting human decision",
+                            "latency_ms": round(result.latency_ms, 2),
+                        },
+                    )
+                )
+                self._self_recovery_logged.add(active.id)
+
             # Recovery / Healthy heartbeat: reset streak and allow a future outage
             self.consecutive_failures = 0
             self.last_error = None
             self._last_incident_id = None
+            self._has_seen_healthy = True
             return None
 
         # Failure recorded
         self.consecutive_failures += 1
         self.last_error = result.error or "Unknown failure"
+
+        # Restore outage suppression across OpsMate restarts before a healthy probe is seen
+        if self._last_incident_id is None and not self._has_seen_healthy:
+            latest = self.repo.get_latest_incident_for_service(
+                config.demo_service_name
+            )
+            if latest is not None and latest.state in (
+                IncidentState.FAILED,
+                IncidentState.REJECTED,
+            ):
+                self._last_incident_id = latest.id
 
         if self._last_incident_id is not None:
             last = self.repo.get_incident(self._last_incident_id)
@@ -194,7 +264,9 @@ class IncidentDetector:
 
 def run_monitor_loop(interval: Optional[float] = None, stop_event=None):
     """Run continuous monitoring loop."""
-    check_interval = interval or config.check_interval_seconds
+    check_interval = (
+        interval if interval is not None else config.check_interval_seconds
+    )
     detector = IncidentDetector()
     print(
         f"[monitor] Starting health checker for {detector.health_url} (Interval: {check_interval}s, Threshold: {detector.threshold})"

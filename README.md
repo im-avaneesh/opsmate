@@ -1,4 +1,7 @@
-# OpsMate
+# OpsMate — Intelligent Service Monitoring and Recovery System
+
+> **Project Owner:** Shrinandana I.  
+> **Attribution:** Based on the open-source [im-avaneesh/opsmate](https://github.com/im-avaneesh/opsmate) prototype by Avaneesh. Original architecture, core recovery workflow, and documentation are preserved and credited.
 
 [![Tests](https://github.com/im-avaneesh/opsmate/actions/workflows/tests.yml/badge.svg)](https://github.com/im-avaneesh/opsmate/actions/workflows/tests.yml)
 
@@ -49,7 +52,40 @@ Here the fault survives a restart. OpsMate reports the failure instead of assumi
 
 *These screenshots are from real local runs using the commands below.*
 
-## Try it
+## Try it on Windows (PowerShell)
+
+Requires Python 3.11 on Windows.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\scripts\start.ps1
+```
+
+Open <http://127.0.0.1:8000/dashboard>, then break the service from another PowerShell window:
+
+| Command | What it simulates |
+| :--- | :--- |
+| `.\scripts\break_service.ps1 error` | HTTP 503 errors, fixed by a restart |
+| `.\scripts\break_service.ps1 exit` | A process crash, fixed by a restart |
+| `.\scripts\break_service.ps1 persistent` | A fault that survives a restart |
+
+Inspect or approve incidents from CLI:
+
+```powershell
+.\scripts\list_incidents.ps1
+.\scripts\approve_incident.ps1
+.\scripts\reset.ps1   # stops processes and clears local DB/logs
+```
+
+Run tests:
+
+```powershell
+.\.venv\Scripts\pytest.exe -v
+```
+
+## Try it (macOS / Linux)
 
 You need Python 3.11 on macOS or Linux, plus `make` and `curl`.
 

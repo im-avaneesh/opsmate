@@ -141,6 +141,7 @@ class SystemMetrics(BaseModel):
 class StatusResponse(BaseModel):
     opsmate_status: str
     monitored_service: str
+    demo_service_port: Optional[int] = None
     demo_service_health: Dict[str, Any]
     active_incidents_count: int
     host_metrics: SystemMetrics

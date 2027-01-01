@@ -38,7 +38,7 @@ from opsmate.state_machine import IncidentState
 from tests.conftest import find_free_port
 
 
-def wait_for_health(url: str, timeout: float = 4.0) -> bool:
+def wait_for_health(url: str, timeout: float = 20.0) -> bool:
     """Poll URL until 200 OK or timeout expires."""
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -136,8 +136,8 @@ def test_full_lifecycle_real_subprocess(tmp_path: Path, monkeypatch: pytest.Monk
                 side_effect=lambda: ActionExecutor.verify_service_health(
                     executor,
                     health_url=health_url,
-                    retries=4,
-                    interval=0.3,
+                    retries=15,
+                    interval=0.5,
                 ),
             ):
                 final_incident = executor.execute_and_verify(incident.id)

@@ -14,7 +14,7 @@ import httpx
 
 from opsmate.config import config
 from opsmate.db import IncidentRepository
-from opsmate.executor import ActionExecutor
+from opsmate.executor import ActionExecutor, ExecutionLockBusyError
 from opsmate.models import (
     ApproveRequest,
     AuditEntry,
@@ -23,7 +23,12 @@ from opsmate.models import (
     StatusResponse,
     utc_now_iso,
 )
-from opsmate.monitor import IncidentDetector, get_system_metrics, run_monitor_loop
+from opsmate.monitor import (
+    IncidentDetector,
+    get_latest_probe,
+    get_system_metrics,
+    run_monitor_loop,
+)
 from opsmate.state_machine import IncidentState, InvalidStateTransitionError
 
 # Module-level instances
@@ -121,13 +126,15 @@ def api_health():
 @app.get("/status", response_model=StatusResponse)
 def system_status():
     """System status including demo service reachability and host metrics."""
-    detector = IncidentDetector(repository=repository)
-    probe_result = detector.probe()
+    max_cache_age = max(config.check_interval_seconds * 3, 10.0)
+    probe_result = get_latest_probe(max_age_seconds=max_cache_age)
+    if probe_result is None:
+        detector = IncidentDetector(repository=repository)
+        probe_result = detector.probe()
 
     active_incident = repository.get_active_incident_for_service(
         config.demo_service_name
     )
-    all_incidents = repository.list_incidents()
 
     demo_health_info = {
         "healthy": probe_result.healthy,
@@ -139,6 +146,7 @@ def system_status():
     return StatusResponse(
         opsmate_status="operational",
         monitored_service=config.demo_service_name,
+        demo_service_port=config.demo_service_port,
         demo_service_health=demo_health_info,
         active_incidents_count=1 if active_incident else 0,
         host_metrics=get_system_metrics(),
@@ -190,6 +198,12 @@ def approve_incident(incident_id: str, request: ApproveRequest):
             ),
         )
 
+    if executor.is_busy():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Another remediation action is currently executing. Try again shortly.",
+        )
+
     # Transition to APPROVED
     approved_at = utc_now_iso()
     try:
@@ -201,7 +215,7 @@ def approve_incident(incident_id: str, request: ApproveRequest):
         )
     except InvalidStateTransitionError as e:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)
+            status_code=status.HTTP_409_CONFLICT, detail=str(e)
         )
 
     # Append to audit log
@@ -219,7 +233,21 @@ def approve_incident(incident_id: str, request: ApproveRequest):
     )
 
     # Trigger policy evaluation, execution, and verification
-    updated_incident = executor.execute_and_verify(incident.id)
+    try:
+        updated_incident = executor.execute_and_verify(incident.id)
+    except ExecutionLockBusyError as e:
+        repository.transition_state(incident.id, IncidentState.FAILED)
+        repository.append_audit_log(
+            AuditEntry(
+                incident_id=incident.id,
+                event_type="INCIDENT_FAILED",
+                actor="system:executor",
+                details={"reason": str(e)},
+            )
+        )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=str(e)
+        )
     audit_trail = repository.get_audit_trail(incident.id)
 
     return {
@@ -256,7 +284,7 @@ def reject_incident(incident_id: str, request: RejectRequest):
         )
     except InvalidStateTransitionError as e:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)
+            status_code=status.HTTP_409_CONFLICT, detail=str(e)
         )
 
     # Record rejection in audit log
