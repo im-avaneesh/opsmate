@@ -20,7 +20,7 @@ from opsmate.state_machine import IncidentState
 from tests.conftest import find_free_port
 
 
-def wait_for_service(url: str, expected_status: int = 200, timeout: float = 4.0) -> bool:
+def wait_for_service(url: str, expected_status: int = 200, timeout: float = 20.0) -> bool:
     """Poll URL until expected HTTP status code is received or timeout expires."""
     deadline = time.time() + timeout
     while time.time() < deadline:

@@ -28,7 +28,7 @@ def test_is_demo_service_process_valid_current_user():
             real=os.getuid(), effective=os.getuid(), saved=os.getuid()
         )
     else:
-        mock_proc.username.return_value = "current_user"
+        mock_proc.username.return_value = psutil.Process().username()
 
     assert is_demo_service_process(mock_proc) is True
 
@@ -67,8 +67,8 @@ def test_is_demo_service_process_different_owner():
         )
         assert is_demo_service_process(mock_proc) is False
     else:
-        mock_proc.username.return_value = "different_user"
-        # On non-POSIX, username comparison would be tested
+        mock_proc.username.return_value = "DOMAIN\\different_unrelated_user"
+        assert is_demo_service_process(mock_proc) is False
 
 
 def test_is_demo_service_process_not_running():

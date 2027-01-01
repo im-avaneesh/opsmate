@@ -33,6 +33,10 @@ class ExecutionError(Exception):
     """Raised when an error occurs during policy evaluation or action execution."""
 
 
+class ExecutionLockBusyError(ExecutionError):
+    """Raised when another remediation action already holds the execution lock."""
+
+
 class ActionExecutor:
     """Safely executes allowlisted actions and verifies system recovery."""
 
@@ -44,6 +48,10 @@ class ActionExecutor:
         self.repo = repository or IncidentRepository()
         self.policy = policy or policy_engine
 
+    def is_busy(self) -> bool:
+        """Return True if another remediation action is currently executing."""
+        return _EXECUTION_LOCK.locked()
+
     def verify_service_health(
         self,
         health_url: Optional[str] = None,
@@ -51,9 +59,11 @@ class ActionExecutor:
         interval: Optional[float] = None,
     ) -> VerificationResult:
         """Poll the target health endpoint across several retry attempts."""
-        url = health_url or config.demo_service_health_url
-        max_attempts = retries or config.verify_retries
-        sleep_interval = interval or config.verify_interval_seconds
+        url = health_url if health_url is not None else config.demo_service_health_url
+        max_attempts = retries if retries is not None else config.verify_retries
+        sleep_interval = (
+            interval if interval is not None else config.verify_interval_seconds
+        )
 
         probes = []
         is_healthy = False
@@ -150,7 +160,9 @@ class ActionExecutor:
 
         # 2. Acquire concurrency lock
         if not _EXECUTION_LOCK.acquire(blocking=False):
-            raise ExecutionError("Execution lock is currently held by another task")
+            raise ExecutionLockBusyError(
+                "Execution lock is currently held by another task"
+            )
 
         try:
             # 3. Transition to EXECUTING

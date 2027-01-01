@@ -18,25 +18,43 @@ from opsmate.config import config
 from opsmate.models import ExecutionResult
 
 
+# Track spawned subprocess handles so exited children can be reaped cleanly
+_SPAWNED_PROCS: list[subprocess.Popen] = []
+
+
+def _reap_finished_children() -> None:
+    """Poll and drop finished Popen handles to avoid leaked handles/zombies."""
+    remaining: list[subprocess.Popen] = []
+    for proc in _SPAWNED_PROCS:
+        if proc.poll() is None:
+            remaining.append(proc)
+    _SPAWNED_PROCS[:] = remaining
+
+
+def _is_demo_service_cmdline(cmdline: list[str]) -> bool:
+    """Verify cmdline invokes the demo_service module via '-m opsmate.demo_service'."""
+    for idx in range(len(cmdline) - 1):
+        if cmdline[idx] == "-m" and cmdline[idx + 1] == "opsmate.demo_service":
+            return True
+    return False
+
+
 def is_demo_service_process(proc: psutil.Process) -> bool:
     """Verify that a psutil process handle matches the OpsMate demo service.
 
     Safety Guarantees:
     - Verifies process is currently running.
-    - Verifies command-line explicitly contains 'opsmate.demo_service'.
-    - Verifies process ownership matches current user (os.getuid() on POSIX).
+    - Verifies command-line explicitly contains '-m opsmate.demo_service'.
+    - Verifies process ownership matches current user (UID on POSIX, username on Windows).
     - Fails closed on any metadata access error or missing attribute.
     """
     try:
         if not proc.is_running():
             return False
 
-        # 1. Verify command-line arguments
+        # 1. Verify command-line arguments strictly
         cmdline = proc.cmdline()
-        if not cmdline:
-            return False
-        cmd_str = " ".join(cmdline)
-        if "opsmate.demo_service" not in cmd_str:
+        if not cmdline or not _is_demo_service_cmdline(cmdline):
             return False
 
         # 2. Verify process ownership where supported (fail closed)
@@ -50,7 +68,12 @@ def is_demo_service_process(proc: psutil.Process) -> bool:
         else:
             try:
                 proc_username = proc.username()
-                if not proc_username:
+                current_username = psutil.Process().username()
+                if (
+                    not proc_username
+                    or not current_username
+                    or proc_username.lower() != current_username.lower()
+                ):
                     return False
             except (AttributeError, psutil.AccessDenied, psutil.NoSuchProcess):
                 return False
@@ -69,6 +92,7 @@ def stop_demo_service(
 
     Returns status details dictionary.
     """
+    _reap_finished_children()
     target_pid_file = pid_file or config.demo_service_pid_file
     if not target_pid_file.exists():
         return {
@@ -159,13 +183,20 @@ def start_demo_service(
         str(target_pid_file.resolve()),
     ]
 
-    # Spawn process in its own group or detached so OpsMate manages its lifecycle cleanly
-    proc = subprocess.Popen(
-        cmd,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        close_fds=True,
-    )
+    # Spawn process detached so OpsMate manages its lifecycle cleanly across platforms
+    _reap_finished_children()
+    popen_kwargs: Dict[str, Any] = {
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+    }
+    if os.name == "nt":
+        popen_kwargs["creationflags"] = (
+            subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+        )
+
+    proc = subprocess.Popen(cmd, **popen_kwargs)
+    _SPAWNED_PROCS.append(proc)
 
     # Write PID file directly as well to ensure synchronization
     with open(target_pid_file, "w", encoding="utf-8") as f:

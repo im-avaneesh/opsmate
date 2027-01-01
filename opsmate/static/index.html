@@ -323,6 +323,7 @@
     .badge-resolved { background: var(--color-healthy-bg); color: var(--color-healthy); border: 1px solid var(--color-healthy); }
     .badge-failed { background: var(--color-unhealthy-bg); color: var(--color-unhealthy); border: 1px solid var(--color-unhealthy); }
     .badge-rejected { background: rgba(100, 116, 139, 0.2); color: var(--text-muted); border: 1px solid var(--text-muted); }
+    .badge-escalated { background: rgba(168, 85, 247, 0.2); color: #c084fc; border: 1px solid #a855f7; }
 
     @keyframes pulse {
       0%, 100% { opacity: 1; }
@@ -635,6 +636,8 @@
         <span class="telemetry-value" id="hostCpu">--%</span>
         <span class="telemetry-label">| RAM:</span>
         <span class="telemetry-value" id="hostRam">--%</span>
+        <span class="telemetry-label">| Disk:</span>
+        <span class="telemetry-value" id="hostDisk">--%</span>
       </div>
     </div>
 
@@ -693,16 +696,20 @@
     let isPaused = false;
     let refreshIntervalMs = 2500;
     let refreshTimer = null;
+    let bannerTimer = null;
     let isActionExecuting = false;
+    let isRefreshing = false;
 
     // DOM Elements
     const apiStatusEl = document.getElementById('apiStatus');
     const apiDotEl = document.getElementById('apiDot');
     const demoStatusEl = document.getElementById('demoStatus');
     const demoDotEl = document.getElementById('demoDot');
+    const demoPortEl = document.getElementById('demoPort');
     const demoLatencyEl = document.getElementById('demoLatency');
     const hostCpuEl = document.getElementById('hostCpu');
     const hostRamEl = document.getElementById('hostRam');
+    const hostDiskEl = document.getElementById('hostDisk');
     const lastUpdatedEl = document.getElementById('lastUpdated');
     const btnPauseEl = document.getElementById('btnPause');
     const pauseIconEl = document.getElementById('pauseIcon');
@@ -717,12 +724,17 @@
 
     // Helper: Show Feedback Banner
     function showBanner(message, type = 'error', durationMs = 6000) {
+      if (bannerTimer) {
+        clearTimeout(bannerTimer);
+        bannerTimer = null;
+      }
       feedbackBannerEl.textContent = message;
       feedbackBannerEl.className = `banner ${type}`;
       feedbackBannerEl.style.display = 'block';
       if (durationMs > 0) {
-        setTimeout(() => {
+        bannerTimer = setTimeout(() => {
           feedbackBannerEl.style.display = 'none';
+          bannerTimer = null;
         }, durationMs);
       }
     }
@@ -758,10 +770,14 @@
         }
 
         demoLatencyEl.textContent = demoHealth.latency_ms !== undefined ? `${demoHealth.latency_ms} ms` : '-- ms';
+        if (data.demo_service_port) {
+          demoPortEl.textContent = `(:${data.demo_service_port})`;
+        }
 
         if (data.host_metrics) {
           hostCpuEl.textContent = `${data.host_metrics.cpu_percent}%`;
           hostRamEl.textContent = `${data.host_metrics.memory_percent}%`;
+          hostDiskEl.textContent = `${data.host_metrics.disk_percent}%`;
         }
 
         activeCountLabelEl.textContent = `${data.active_incidents_count || 0} active`;
@@ -800,12 +816,13 @@
           const isSelected = inc.id === selectedIncidentId;
           const badgeClass = getStateBadgeClass(inc.state);
           const timeStr = inc.created_at ? new Date(inc.created_at).toLocaleTimeString() : '';
+          const safeId = escapeHtml(inc.id);
 
           return `
-            <div class="incident-item ${isSelected ? 'selected' : ''}" onclick="selectIncident('${inc.id}')">
+            <div class="incident-item ${isSelected ? 'selected' : ''}" data-incident-id="${safeId}" onclick="selectIncident(this.dataset.incidentId)">
               <div class="incident-item-top">
-                <span class="incident-id">${inc.id}</span>
-                <span class="${badgeClass}">${inc.state}</span>
+                <span class="incident-id">${safeId}</span>
+                <span class="${badgeClass}">${escapeHtml(inc.state)}</span>
               </div>
               <div class="incident-error">${escapeHtml(inc.error_details || 'Failure detected')}</div>
               <div class="incident-meta">
@@ -1202,10 +1219,15 @@
 
     // 7. Auto-Refresh Loop & Pause Control
     async function refreshCycle() {
-      if (isPaused || isActionExecuting) return;
-      await fetchSystemStatus();
-      await fetchIncidents();
-      lastUpdatedEl.textContent = `Updated: ${new Date().toLocaleTimeString()}`;
+      if (isPaused || isActionExecuting || isRefreshing || document.hidden) return;
+      isRefreshing = true;
+      try {
+        await fetchSystemStatus();
+        await fetchIncidents();
+        lastUpdatedEl.textContent = `Updated: ${new Date().toLocaleTimeString()}`;
+      } finally {
+        isRefreshing = false;
+      }
     }
 
     async function manualRefresh() {
